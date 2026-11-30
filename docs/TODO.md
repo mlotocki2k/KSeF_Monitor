@@ -62,6 +62,17 @@ Release `test` → `main` gating: **manualny user-test + iOS app v1.1.1 w App St
 - [ ] Light-mode toggle (obecnie dark-only — aligned z iOS default appearance)
 - [ ] Respektuj `prefers-color-scheme` media query (opcjonalnie)
 
+### KSeF API — przestarzałe operacje (następna wersja, termin 15.06.2027)
+- [ ] `GET /v2/auth/{ref}` → `GET /v2/auth/rev2/{ref}` (`app/ksef_client.py:685`) oraz `GET /v2/auth/sessions` → `/auth/sessions/rev2` (`:972`). Na 23.11.2026 rev2 jest tylko na TEST (2.10.0), DEMO/PROD 2.9.0 jej nie mają → przełączać na sygnał nagłówka `Deprecation`, nie na 404. Też regex metryk `:132` (`rev2` → `{id}`) i `examples/`. Szczegóły: pamięć `reference_ksef_auth_status_rev2_deprecation`. Odłożone decyzją usera 23.11.2026.
+
+
+### Ważność tokenów KSeF 2027 (przed 01.01.2027 / najpóźniej przed 30.11.2027)
+Projekt rozporządzenia: nowe tokeny max 365 dni (w API bez `validTo` = 90 dni), tokeny sprzed 01.01.2027 do 30.11.2027, bez auto-odnawiania. `GET /tokens/rev2` z `validFrom`/`validTo` na PROD od 01.01.2027.
+- [ ] `_wait_for_auth_status` (`app/ksef_client.py:686-718`): kod 450 z detalem „Token poza okresem ważności” → czytelny błąd „token wygasł” + powiadomienie, zamiast `Unexpected processing code`.
+- [ ] Odczyt `validTo` po zalogowaniu (`GET /tokens/rev2`, 404 przed rev2 = brak danych, nie błąd) → metryka + Pushover przed wygaśnięciem (np. 14 i 3 dni).
+- [ ] README/CONFIGURATION: przy generowaniu tokenu ustawić ważność do 365 dni.
+- Źródła (sprawdzone 30.11.2026): OpenAPI `api{,-demo,-test}.ksef.mf.gov.pl/docs/v2/openapi.json`, `CIRFMF/ksef-docs` `api-changelog.md` 2.10.0/2.10.1, artykuł ifirma 19.11.2026 (projekt rozporządzenia RCL 138/2026 — jeszcze nie ogłoszony). Pamięć: `project_ksef_token_validity_2027` (slug `-monitor-ksef-monitor-ksef-ios`).
+
 ---
 
 ## v0.6 (Lightweight Polling) — zaimplementowane, otwarte weryfikacje
