@@ -442,7 +442,6 @@ Managed in `requirements.txt`:
 | Package | Purpose |
 |---------|---------|
 | `requests` | HTTP client for APIs |
-| `python-dateutil` | Date parsing utilities |
 | `cryptography` | RSA-OAEP encryption |
 | `pytz` | Timezone support |
 | `prometheus-client` | Prometheus metrics |
