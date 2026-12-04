@@ -6,11 +6,30 @@ All notable changes to KSeF Monitor are documented here.
 
 ### Changed
 
+- **Dependencies (2026-12-04):** cryptography 51.0.1, reportlab 5.1.3, prometheus-client 0.26.0,
+  pytz 2026.6. `python-dateutil` removed (never imported by the app). `requirements.lock` regenerated;
+  reportlab 5.1 requires pillow>=13 (12.3.0 → 13.0.0). Transitive packages with known advisories
+  (OSV) upgraded in the lock: aiohttp 3.14.5, certifi 2026.11.20, pypdf 7.2.0, svglib 2.5.0 — OSV
+  now reports no known vulnerabilities for the 72 locked packages (pillow 12.3.0, aiohttp 3.14.3,
+  pypdf 6.19.0, certifi and svglib 2.2.0 had open ones). Verified on Python 3.11 from the hashed
+  lock: full unit suite, MF public-key certificates of TEST/DEMO/PROD parsed and used for RSA-OAEP
+  with cryptography 51, and a read-only login on KSeF TEST with both the token and the XAdES
+  certificate method (metadata Subject1/Subject2, invoice XML, session revoke).
+
 - OpenAPI baselines for PROD, TEST and DEMO refreshed to KSeF API 2.9.0 (PROD build
   `2.9.0-pr-20261015.1`). No code changes: 2.9.0 adds `ownerPermissions` to
   `POST /permissions/query/personal/grants` (not used by the monitor) and documents error
   code `21001` on 400 responses of most endpoints, including the ones the monitor calls. Per the
   MF API changelog the code was already returned before; the client handles any `exceptionCode`.
+
+### Fixed
+
+- KSeF client requests and responses aligned with OpenAPI 2.10.1 (found by new spec-contract
+  tests): `get_current_sessions` read `sessions` instead of `items` from `GET /auth/sessions` and
+  always returned an empty list; `list_sessions` sent `dateFrom`/`dateTo` instead of
+  `dateCreatedFrom`/`dateCreatedTo` (both unused by current flows); `POST /auth/ksef-token` sent
+  `contextIdentifier.type = "nip"` instead of the enum value `"Nip"` (KSeF accepted it; the
+  corrected value was verified with a live login on KSeF TEST).
 
 ## [0.6.5] — 2026-09-25
 

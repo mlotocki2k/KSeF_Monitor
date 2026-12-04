@@ -96,3 +96,61 @@ def test_renderer_passes_custom_dir(tmp_path):
     from app.invoice_pdf_template import InvoicePDFTemplateRenderer
     assert InvoicePDFTemplateRenderer(str(tmp_path))._extra_dirs == (str(tmp_path),)
     assert InvoicePDFTemplateRenderer(str(tmp_path / "missing"))._extra_dirs == ()
+
+
+# --- Output validity, read back with pypdf (reportlab 5.1 / pillow 13 / pypdf 7 bump) ---------
+
+def _read_pdf(buf):
+    pypdf = pytest.importorskip("pypdf")
+    data = buf.getvalue() if hasattr(buf, "getvalue") else buf
+    assert data[:5] == b"%PDF-" and b"%%EOF" in data[-1024:], "not a complete PDF"
+    reader = pypdf.PdfReader(BytesIO(data))
+    assert len(reader.pages) >= 1
+    return reader, "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def test_template_pdf_is_valid_and_text_extractable(caplog):
+    """xhtml2pdf + reportlab + pillow path (FA(3) template) -> structurally valid PDF whose
+    text layer carries the invoice data."""
+    from app.invoice_pdf_generator import generate_invoice_pdf
+    from tests.test_multi_schema_parser import MINIMAL_FA3_XML
+
+    with caplog.at_level("WARNING"):
+        buf = generate_invoice_pdf(MINIMAL_FA3_XML, ksef_number="1234567890-20260101-ABCDEF123456-AB")
+    # generate_invoice_pdf silently falls back to ReportLab — make sure the template path ran
+    assert "Template PDF rendering failed" not in caplog.text
+    reader, text = _read_pdf(buf)
+    assert not reader.is_encrypted
+    assert "FV/2026/001" in text
+    assert "1234567890" in text
+    assert "12300" in text.replace(" ", "").replace(",", ".")  # gross amount, any number formatting
+
+
+def test_reportlab_fallback_pdf_is_valid_and_text_extractable(monkeypatch):
+    """With the template renderer unavailable the plain ReportLab generator must still
+    produce a readable PDF (this is what runs when xhtml2pdf fails)."""
+    import app.invoice_pdf_generator as gen
+    from tests.test_multi_schema_parser import MINIMAL_FA3_XML
+
+    monkeypatch.setattr(gen, "XHTML2PDF_AVAILABLE", False)
+    buf = gen.generate_invoice_pdf(MINIMAL_FA3_XML, ksef_number="1234567890-20260101-ABCDEF123456-AB")
+    _, text = _read_pdf(buf)
+    assert "FV/2026/001" in text
+
+
+def test_pdf_with_embedded_image_roundtrips_through_pillow(tmp_path):
+    """pillow 13: a PNG embedded by reportlab (QR-code path) must come out as a readable image."""
+    pytest.importorskip("pypdf")
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    png = tmp_path / "px.png"
+    png.write_bytes(PNG)
+    out = BytesIO()
+    c = canvas.Canvas(out, pagesize=A4)
+    c.drawImage(str(png), 50, 50, width=40, height=40)
+    c.drawString(100, 700, "Zażółć")
+    c.save()
+    reader, _ = _read_pdf(out)
+    images = list(reader.pages[0].images)
+    assert len(images) == 1 and images[0].image.size == (1, 1)

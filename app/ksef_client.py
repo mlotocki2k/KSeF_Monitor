@@ -643,7 +643,7 @@ class KSeFClient:
             payload = {
                 "challenge": challenge,
                 "contextIdentifier": {
-                    "type": "nip",
+                    "type": "Nip",
                     "value": self.nip
                 },
                 "encryptedToken": encrypted_token_b64
@@ -978,7 +978,7 @@ class KSeFClient:
             response.raise_for_status()
 
             data = response.json()
-            sessions = data.get('sessions', [])
+            sessions = data.get('items', [])
             # Log authentication method info per session (replaces deprecated authenticationMethod, removed 2026-11-16)
             for session in sessions:
                 method_info = session.get("authenticationMethodInfo")
@@ -1120,9 +1120,9 @@ class KSeFClient:
             url = f"{self.base_url}/{self.API_VERSION}/sessions"
             params = {"sessionType": session_type, "pageSize": page_size}
             if date_from:
-                params["dateFrom"] = date_from
+                params["dateCreatedFrom"] = date_from
             if date_to:
-                params["dateTo"] = date_to
+                params["dateCreatedTo"] = date_to
 
             return self._get_all_pages(url, params, "sessions", "list sessions")
 

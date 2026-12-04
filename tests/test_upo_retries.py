@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 from app.database import Base, Database, Invoice, InvoiceArtifact
 from app.invoice_monitor import InvoiceMonitor
 from app.ksef_client import KSeFClient
+from tests.spec_contract import assert_matches
 
 
 def _monitor(mock_config, tmp_path):
@@ -66,9 +67,17 @@ def test_session_listings_follow_continuation_token(mock_config):
         r.json.return_value = {"sessions": items, "continuationToken": token}
         return r
 
-    c._make_authenticated_request = MagicMock(side_effect=[page([{"referenceNumber": "A"}], "tok"),
-                                                           page([{"referenceNumber": "B"}], None)])
-    assert [s["referenceNumber"] for s in c.list_sessions()] == ["A", "B"]
+    def session(ref):  # SessionsQueryResponseItem (spec/openapi.json) required fields
+        return {"referenceNumber": ref, "status": {"code": 200, "description": "ok"},
+                "dateCreated": "2026-01-01T10:00:00Z", "dateUpdated": "2026-01-01T10:05:00Z",
+                "totalInvoiceCount": 1, "successfulInvoiceCount": 1, "failedInvoiceCount": 0}
+
+    ref_a, ref_b = "20260101-SO-AAAAAAAAAA-AAAAAAAAAA-AA", "20260101-SO-BBBBBBBBBB-BBBBBBBBBB-BB"
+    c._make_authenticated_request = MagicMock(side_effect=[page([session(ref_a)], "tok"),
+                                                           page([session(ref_b)], None)])
+    for r in (ref_a, ref_b):
+        assert_matches("SessionsQueryResponseItem", session(r))
+    assert [s["referenceNumber"] for s in c.list_sessions()] == [ref_a, ref_b]
     second = c._make_authenticated_request.call_args_list[1]
     assert second.kwargs["headers"] == {"x-continuation-token": "tok"}
 

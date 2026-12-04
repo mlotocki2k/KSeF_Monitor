@@ -11,6 +11,15 @@ from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock, PropertyMock
 
 from app.ksef_client import KSeFClient
+from tests.spec_contract import assert_matches, param_names, request_schema
+
+# Spec-shaped (spec/openapi.json) building blocks for mocked KSeF responses.
+TOKEN_INFO = {"token": "TOK", "validUntil": "2099-01-01T00:00:00Z"}
+REF36 = "20260101-AU-ABCDEF1234-ABCDEF1234-AB"        # ReferenceNumber: exactly 36 chars
+CHALLENGE36 = "20260101-CR-ABCDEF1234-ABCDEF1234-AB"  # Challenge: exactly 36 chars
+AUTH_INIT = {"referenceNumber": REF36, "authenticationToken": TOKEN_INFO}
+CHALLENGE_RESP = {"challenge": CHALLENGE36, "timestamp": "2026-01-01T00:00:00Z",
+                  "timestampMs": 1767225600000, "clientIp": "203.0.113.7"}
 
 
 @pytest.fixture
@@ -416,8 +425,10 @@ class TestKSeFClientRefreshToken:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
-            "accessToken": {"token": "new-access-token"}
+            "accessToken": {"token": "new-access-token",
+                            "validUntil": "2099-01-01T00:00:00Z"}
         }
+        assert_matches("AuthenticationTokenRefreshResponse", mock_response.json.return_value)
         mock_response.raise_for_status = MagicMock()
         client.session.request = MagicMock(return_value=mock_response)
 
@@ -474,7 +485,7 @@ class TestKSeFClientRevokeSession:
         client.access_token = "token"
         client.refresh_token = "refresh"
         mock_response = MagicMock()
-        mock_response.status_code = 200
+        mock_response.status_code = 204  # spec: DELETE /auth/sessions/current -> 204 No Content
         mock_response.raise_for_status = MagicMock()
         client.session.request = MagicMock(return_value=mock_response)
 
@@ -498,7 +509,7 @@ class TestKSeFClientPublicKeyId:
 
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "KSeF Test Key")])
-        nb = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        nb = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
         cert = (
             x509.CertificateBuilder()
             .subject_name(name)
@@ -506,7 +517,7 @@ class TestKSeFClientPublicKeyId:
             .public_key(key.public_key())
             .serial_number(x509.random_serial_number())
             .not_valid_before(nb)
-            .not_valid_after(nb + datetime.timedelta(days=365))
+            .not_valid_after(nb + datetime.timedelta(days=3650))
             .sign(key, hashes.SHA256())
         )
         der = cert.public_bytes(serialization.Encoding.DER)
@@ -526,9 +537,11 @@ class TestKSeFClientPublicKeyId:
                 "certificate": self._self_signed_cert_b64(),
                 "certificateId": "CID",
                 "publicKeyId": "A" * 44,
+                "validFrom": "2026-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z",
                 "usage": ["KsefTokenEncryption"],
             }
         ]
+        assert_matches("PublicKeyCertificate", resp.json.return_value[0])
         with patch.object(client, "_request_with_retry", return_value=resp):
             client._fetch_public_key()
         assert client._ksef_public_key is not None
@@ -539,12 +552,10 @@ class TestKSeFClientPublicKeyId:
         client._ksef_public_key_id = "B" * 44
         resp = MagicMock()
         resp.raise_for_status.return_value = None
-        resp.json.return_value = {
-            "referenceNumber": "R",
-            "authenticationToken": {"token": "T"},
-        }
+        resp.json.return_value = dict(AUTH_INIT)
+        assert_matches("AuthenticationInitResponse", resp.json.return_value)
         with patch.object(client, "_request_with_retry", return_value=resp) as req:
-            client._authenticate_with_token("chal", 123)
+            client._authenticate_with_token(CHALLENGE36, 123)
         payload = req.call_args.kwargs["json"]
         assert payload["publicKeyId"] == "B" * 44
         assert payload["encryptedToken"]
@@ -554,12 +565,9 @@ class TestKSeFClientPublicKeyId:
         client._ksef_public_key_id = None
         resp = MagicMock()
         resp.raise_for_status.return_value = None
-        resp.json.return_value = {
-            "referenceNumber": "R",
-            "authenticationToken": {"token": "T"},
-        }
+        resp.json.return_value = dict(AUTH_INIT)
         with patch.object(client, "_request_with_retry", return_value=resp) as req:
-            client._authenticate_with_token("chal", 123)
+            client._authenticate_with_token(CHALLENGE36, 123)
         payload = req.call_args.kwargs["json"]
         assert "publicKeyId" not in payload
 
@@ -593,20 +601,24 @@ class TestKSeFClientPublicKeyId:
         resp = MagicMock()
         resp.raise_for_status.return_value = None
         resp.json.return_value = [
-            {"certificate": cert_b64, "publicKeyId": "OLD", "usage": ["KsefTokenEncryption"],
+            {"certificate": cert_b64, "certificateId": "C1", "publicKeyId": "O" * 44,
+             "usage": ["KsefTokenEncryption"],
              "validFrom": "2020-01-01T00:00:00Z", "validTo": "2021-01-01T00:00:00Z"},
-            {"certificate": cert_b64, "publicKeyId": "NEW", "usage": ["KsefTokenEncryption"],
+            {"certificate": cert_b64, "certificateId": "C2", "publicKeyId": "N" * 44,
+             "usage": ["KsefTokenEncryption"],
              "validFrom": "2020-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z"},
         ]
+        for entry in resp.json.return_value:
+            assert_matches("PublicKeyCertificate", entry)
         with patch.object(client, "_request_with_retry", return_value=resp):
             client._fetch_public_key()
-        assert client._ksef_public_key_id == "NEW"
+        assert client._ksef_public_key_id == "N" * 44
 
     def test_failed_token_auth_drops_cached_key(self, client):
         client._ksef_public_key = self._rsa_public_key()
         client._ksef_public_key_id = "OLD"
         client.auth_method = "token"
-        with patch.object(client, "_get_challenge", return_value={"challenge": "c" * 20, "timestampMs": 1}), \
+        with patch.object(client, "_get_challenge", return_value=dict(CHALLENGE_RESP)), \
              patch.object(client, "_authenticate_with_token", return_value=None):
             assert client.authenticate() is False
         assert client._ksef_public_key is None and client._ksef_public_key_id is None
@@ -616,9 +628,8 @@ class TestKSeFClientPublicKeyId:
         client._ksef_public_key = self._rsa_public_key()
         client._ksef_public_key_id = "OLD"
         client.auth_method = "token"
-        with patch.object(client, "_get_challenge", return_value={"challenge": "c" * 20, "timestampMs": 1}), \
-             patch.object(client, "_authenticate_with_token",
-                          return_value={"referenceNumber": "R", "authenticationToken": {"token": "T"}}), \
+        with patch.object(client, "_get_challenge", return_value=dict(CHALLENGE_RESP)), \
+             patch.object(client, "_authenticate_with_token", return_value=dict(AUTH_INIT)), \
              patch.object(client, "_wait_for_auth_status", return_value=False):
             assert client.authenticate() is False
         assert client._ksef_public_key is None and client._ksef_public_key_id is None
@@ -652,10 +663,16 @@ class TestKSeFClientUPO:
         assert client._verify_sha256(b"x", "") is False
 
     def test_list_sessions_returns_list(self, client):
-        resp = self._resp(json_data={"sessions": [{"referenceNumber": "S1"}]})
+        session = {
+            "referenceNumber": REF36, "status": {"code": 200, "description": "Sesja zakończona"},
+            "dateCreated": "2026-01-01T10:00:00Z", "dateUpdated": "2026-01-01T10:05:00Z",
+            "totalInvoiceCount": 1, "successfulInvoiceCount": 1, "failedInvoiceCount": 0,
+        }
+        resp = self._resp(json_data={"sessions": [session]})
+        assert_matches("SessionsQueryResponse", resp.json.return_value)
         with patch.object(client, "_make_authenticated_request", return_value=resp) as req:
             out = client.list_sessions("Online")
-        assert out == [{"referenceNumber": "S1"}]
+        assert out == [session]
         assert req.call_args[0][1].endswith("/v2/sessions")
         assert req.call_args.kwargs["params"]["sessionType"] == "Online"
 
@@ -664,10 +681,18 @@ class TestKSeFClientUPO:
             assert client.list_sessions() == []
 
     def test_get_session_invoices_returns_list(self, client):
-        resp = self._resp(json_data={"invoices": [{"ksefNumber": "K1", "upoDownloadUrl": "https://x"}]})
+        inv = {
+            "ordinalNumber": 1, "referenceNumber": REF36, "ksefNumber": self.VALID_KSEF,
+            "invoiceHash": "A" * 43 + "=", "invoicingDate": "2026-01-01T10:00:00Z",
+            "upoDownloadUrl": "https://example.invalid/upo",
+            "upoDownloadUrlExpirationDate": "2026-01-02T10:00:00Z",
+            "status": {"code": 200, "description": "Sukces"},
+        }
+        resp = self._resp(json_data={"invoices": [inv]})
+        assert_matches("SessionInvoicesResponse", resp.json.return_value)
         with patch.object(client, "_make_authenticated_request", return_value=resp) as req:
             out = client.get_session_invoices("S1")
-        assert out[0]["ksefNumber"] == "K1"
+        assert out[0]["ksefNumber"] == self.VALID_KSEF
         assert "/v2/sessions/S1/invoices" in req.call_args[0][1]
 
     def test_get_invoice_upo_happy_verifies_hash(self, client):
@@ -697,3 +722,205 @@ class TestKSeFClientUPO:
         with patch.object(client, "_make_authenticated_request") as req:
             assert client.get_invoice_upo("S1", "bad") is None
             req.assert_not_called()
+
+
+# ── Spec-shaped HTTP flow with the real cryptography / requests stack ──────────
+
+def _http(status, body=None, headers=None, content=None):
+    """Real requests.Response (so .json()/.raise_for_status() behave like production)."""
+    import requests
+
+    r = requests.Response()
+    r.status_code = status
+    r.headers.update(headers or {})
+    r._content = content if content is not None else (json.dumps(body).encode() if body is not None else b"")
+    if body is not None:
+        r.headers.setdefault("Content-Type", "application/json")
+    return r
+
+
+def _mf_like_cert():
+    """RSA-2048 key + self-signed X.509 with the extensions KSeF/MF certificates carry
+    (KeyUsage, ExtendedKeyUsage, SAN with a DNS name, CertificatePolicies, BasicConstraints).
+    cryptography 51 parses these strictly (non-ASCII IA5String, empty SAN/EKU/policies rejected)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "PL"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Ministerstwo Finansow"),
+        x509.NameAttribute(NameOID.COMMON_NAME, "KSeF Token Encryption"),
+    ])
+    nb = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(nb).not_valid_after(datetime(2099, 1, 1, tzinfo=timezone.utc))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(
+            digital_signature=False, content_commitment=False, key_encipherment=True,
+            data_encipherment=False, key_agreement=False, key_cert_sign=False,
+            crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH,
+                                              ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("api.ksef.mf.gov.pl")]),
+                       critical=False)
+        .add_extension(x509.CertificatePolicies([
+            x509.PolicyInformation(x509.ObjectIdentifier("2.5.29.32.0"), None)]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert, base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode()
+
+
+class TestKSeFClientSpecContract:
+    """Token login driven by spec/openapi.json-shaped responses at the HTTP layer
+    (client.session.request), with REAL RSA-OAEP / X.509 parsing — nothing in the
+    crypto path is mocked."""
+
+    @staticmethod
+    def _router(cert_b64, calls):
+        status_body = {
+            "startDate": "2026-01-01T10:00:00Z",
+            "authenticationMethod": "Token",
+            "authenticationMethodInfo": {"category": "Token", "code": "token", "displayName": "Token KSeF"},
+            "status": {"code": 200, "description": "Uwierzytelnianie zakończone sukcesem"},
+        }
+        redeem_body = {"accessToken": {"token": "ACCESS", "validUntil": "2099-01-01T00:00:00Z"},
+                       "refreshToken": {"token": "REFRESH", "validUntil": "2099-02-01T00:00:00Z"}}
+        keys = [{"certificate": cert_b64, "certificateId": "CID", "publicKeyId": "K" * 44,
+                 "validFrom": "2026-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z",
+                 "usage": ["KsefTokenEncryption"]}]
+
+        def route(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            path = url.split("/v2", 1)[1]
+            if (method, path) == ("POST", "/auth/challenge"):
+                return _http(200, CHALLENGE_RESP)
+            if (method, path) == ("GET", "/security/public-key-certificates"):
+                return _http(200, keys)
+            if (method, path) == ("POST", "/auth/ksef-token"):
+                return _http(202, AUTH_INIT)
+            if (method, path) == ("GET", f"/auth/{REF36}"):
+                return _http(200, status_body)
+            if (method, path) == ("POST", "/auth/token/redeem"):
+                return _http(200, redeem_body)
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        return route, {"status": status_body, "redeem": redeem_body, "keys": keys}
+
+    def test_response_fixtures_match_spec(self, client):
+        _, _, cert_b64 = _mf_like_cert()
+        _, bodies = self._router(cert_b64, [])
+        assert_matches("AuthenticationChallengeResponse", CHALLENGE_RESP)
+        assert_matches("AuthenticationInitResponse", AUTH_INIT)
+        assert_matches("AuthenticationOperationStatusResponse", bodies["status"])
+        assert_matches("AuthenticationTokensResponse", bodies["redeem"])
+        for k in bodies["keys"]:
+            assert_matches("PublicKeyCertificate", k)
+
+    def test_token_login_flow_real_rsa_oaep_decrypts(self, client):
+        """challenge -> public key (X.509 DER) -> RSA-OAEP(token|timestampMs) -> status -> redeem."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        key, _, cert_b64 = _mf_like_cert()
+        calls = []
+        route, _ = self._router(cert_b64, calls)
+        client.session.request = MagicMock(side_effect=route)
+
+        assert client.authenticate() is True
+        assert client.access_token == "ACCESS" and client.refresh_token == "REFRESH"
+
+        sent = next(kw["json"] for m, u, kw in calls if u.endswith("/auth/ksef-token"))
+        required = request_schema("/auth/ksef-token", "post")["required"]
+        assert set(required) <= set(sent)
+        assert sent["challenge"] == CHALLENGE36
+        assert sent["publicKeyId"] == "K" * 44
+        # the ciphertext must be decryptable ONLY with the matching private key, OAEP/SHA-256/MGF1-SHA-256
+        plain = key.decrypt(
+            base64.b64decode(sent["encryptedToken"], validate=True),
+            padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
+        )
+        assert plain.decode() == f"test-token-123|{CHALLENGE_RESP['timestampMs']}"
+        # spec: status/redeem are called with the temporary authenticationToken as Bearer
+        status_call = next(kw for m, u, kw in calls if u.endswith(f"/auth/{REF36}"))
+        assert status_call["headers"]["Authorization"] == f"Bearer {TOKEN_INFO['token']}"
+
+    def test_mf_like_cert_roundtrips_der_and_client_encryption_path(self, client):
+        """Cert with KeyUsage/EKU/SAN(DNS)/CertificatePolicies survives cryptography 51's
+        strict parser and works through _fetch_public_key + _authenticate_with_token."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.x509 import load_der_x509_certificate
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+
+        key, cert, cert_b64 = _mf_like_cert()
+        parsed = load_der_x509_certificate(base64.b64decode(cert_b64))
+        assert parsed.fingerprint(hashes.SHA256()) == cert.fingerprint(hashes.SHA256())
+        assert parsed.extensions.get_extension_for_class(x509.KeyUsage).value.key_encipherment
+        assert ExtendedKeyUsageOID.SERVER_AUTH in parsed.extensions.get_extension_for_class(
+            x509.ExtendedKeyUsage).value
+        san = parsed.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        assert san.get_values_for_type(x509.DNSName) == ["api.ksef.mf.gov.pl"]
+        assert len(parsed.extensions.get_extension_for_class(x509.CertificatePolicies).value) == 1
+
+        resp = _http(200, [{"certificate": cert_b64, "certificateId": "CID", "publicKeyId": "K" * 44,
+                            "validFrom": "2026-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z",
+                            "usage": ["KsefTokenEncryption"]}])
+        with patch.object(client, "_request_with_retry", return_value=resp):
+            client._fetch_public_key()
+        assert client._ksef_public_key is not None
+
+        with patch.object(client, "_request_with_retry", return_value=_http(202, AUTH_INIT)) as req:
+            assert client._authenticate_with_token(CHALLENGE36, 42) == AUTH_INIT
+        enc = base64.b64decode(req.call_args.kwargs["json"]["encryptedToken"])
+        assert len(enc) == 256  # RSA-2048 modulus size
+        plain = key.decrypt(enc, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),
+                                              algorithm=hashes.SHA256(), label=None))
+        assert plain == b"test-token-123|42"
+
+    def test_revoke_session_204_no_body(self, client):
+        client.access_token = "ACCESS"
+        client.session.request = MagicMock(return_value=_http(204))
+        client.revoke_current_session()
+        assert client.access_token is None
+        method, url = client.session.request.call_args.args[:2]
+        assert (method, url.split("/v2", 1)[1]) == ("DELETE", "/auth/sessions/current")
+
+    # -- former deviations of app code from the spec (fixed 2026-12-04) ------------------------
+
+    def test_ksef_token_context_identifier_type_matches_spec_enum(self, client):
+        client._ksef_public_key = TestKSeFClientPublicKeyId._rsa_public_key()
+        with patch.object(client, "_request_with_retry", return_value=_http(202, AUTH_INIT)) as req:
+            client._authenticate_with_token(CHALLENGE36, 1)
+        sent = req.call_args.kwargs["json"]
+        # encryptedToken is real base64 of random bytes; validate the whole body against the spec
+        from tests.spec_contract import validate
+        assert validate("InitTokenAuthenticationRequest", sent) == []
+
+    def test_get_current_sessions_reads_spec_items_key(self, client):
+        client.access_token = "ACCESS"
+        item = {"startDate": "2026-01-01T10:00:00Z", "authenticationMethod": "Token",
+                "authenticationMethodInfo": {"category": "Token", "code": "token", "displayName": "Token KSeF"},
+                "status": {"code": 200, "description": "ok"}, "referenceNumber": REF36, "isCurrent": True}
+        body = {"items": [item]}
+        assert_matches("AuthenticationListResponse", body)
+        client.session.request = MagicMock(return_value=_http(200, body))
+        assert client.get_current_sessions() == [item]
+
+    def test_list_sessions_date_filters_use_spec_parameter_names(self, client):
+        with patch.object(client, "_make_authenticated_request",
+                          return_value=_http(200, {"sessions": []})) as req:
+            client.list_sessions("Online", date_from="2026-01-01T00:00:00Z",
+                                 date_to="2026-01-02T00:00:00Z")
+        params = req.call_args.kwargs["params"]
+        assert set(params) <= param_names("/sessions", "get", "query")
+        assert params["dateCreatedFrom"] == "2026-01-01T00:00:00Z"
+        assert params["dateCreatedTo"] == "2026-01-02T00:00:00Z"
+        assert "dateFrom" not in params and "dateTo" not in params

@@ -29,6 +29,7 @@ from app import xades_signer
 from app.api import create_app
 from app.database import Base, Database
 from app.ui_auth import create_user
+from tests.spec_contract import assert_matches
 from app.xades_signer import (
     AUTH_NS,
     build_auth_token_request,
@@ -52,7 +53,7 @@ def _make_self_signed_p12(password: str = P12_PASSWORD, key=None) -> bytes:
         x509.NameAttribute(NameOID.COMMON_NAME, f"TEST {NIP}"),
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "KrzewiLabs Test"),
     ])
-    not_before = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    not_before = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -60,7 +61,9 @@ def _make_self_signed_p12(password: str = P12_PASSWORD, key=None) -> bytes:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(not_before)
-        .not_valid_after(not_before + datetime.timedelta(days=365))
+        # 10 years: a fixed 365-day window from 2026-01-01 would make every test using this
+        # helper fail from 2027-01-01 (load_pkcs12 rejects expired certificates)
+        .not_valid_after(not_before + datetime.timedelta(days=3650))
         .sign(key, hashes.SHA256())
     )
     enc = (
@@ -212,6 +215,40 @@ class TestSignAuthTokenRequest:
         assert b"http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" in signed
         assert b"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" not in signed
 
+    @pytest.mark.parametrize("fixture_name, expect_alg", [
+        ("p12_bytes", "rsa-sha256"), ("p12_ec_bytes", "ecdsa-sha256")])
+    def test_signature_verifies_with_signxml(self, fixture_name, expect_alg, request):
+        """Real cryptographic verification (signxml + cryptography), RSA and EC P-256:
+        the signature, the SignedProperties/KeyInfo digests and the signed payload must
+        check out — and a tampered Challenge must be rejected."""
+        from signxml import XMLVerifier
+        from signxml.exceptions import InvalidDigest, InvalidSignature
+
+        p12 = request.getfixturevalue(fixture_name)
+        signed = build_signed_auth_request(CHALLENGE, NIP, p12, P12_PASSWORD)
+        assert f"xmldsig-more#{expect_alg}".encode() in signed
+        _, cert, _ = pkcs12.load_key_and_certificates(p12, P12_PASSWORD.encode())
+        cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+
+        # URI="" (whole document) + SignedProperties + KeyInfo = 3 references
+        results = XMLVerifier().verify(signed, x509_cert=cert_pem, expect_references=3)
+        payload = next(r for r in results if r.signed_xml.tag == f"{{{AUTH_NS}}}AuthTokenRequest")
+        assert payload.signed_xml.find(f"{{{AUTH_NS}}}Challenge").text == CHALLENGE
+
+        tampered = signed.replace(CHALLENGE.encode(), b"X" + CHALLENGE.encode()[1:])
+        with pytest.raises((InvalidDigest, InvalidSignature)):
+            XMLVerifier().verify(tampered, x509_cert=cert_pem, expect_references=3)
+
+    def test_signature_rejected_with_foreign_certificate(self, p12_bytes):
+        from signxml import XMLVerifier
+        from signxml.exceptions import InvalidSignature, InvalidDigest, InvalidCertificate
+
+        signed = build_signed_auth_request(CHALLENGE, NIP, p12_bytes, P12_PASSWORD)
+        other = pkcs12.load_key_and_certificates(_make_self_signed_p12(), P12_PASSWORD.encode())[1]
+        with pytest.raises((InvalidSignature, InvalidDigest, InvalidCertificate)):
+            XMLVerifier().verify(
+                signed, x509_cert=other.public_bytes(serialization.Encoding.PEM), expect_references=3)
+
     @pytest.mark.parametrize("fixture_name", ["p12_bytes", "p12_ec_bytes"])
     def test_reference_digests_use_inclusive_c14n(self, fixture_name, request):
         """Referencje bez <Transforms> muszą mieć skrót liczony inclusive C14N.
@@ -283,14 +320,17 @@ class TestXadesAuthRequest:
         client = KSeFClient(_cert_config(p12_file))
         resp = MagicMock()
         resp.raise_for_status.return_value = None
+        ref = "20260628-AU-1234ABCD56-7890EF1234-AB"  # ReferenceNumber: 36 chars
         resp.json.return_value = {
-            "referenceNumber": "REF-123",
-            "authenticationToken": {"token": "AUTH-TOK"},
+            "referenceNumber": ref,
+            "authenticationToken": {"token": "AUTH-TOK", "validUntil": "2026-06-28T12:00:00Z"},
         }
+        # POST /auth/xades-signature -> 202 AuthenticationInitResponse (spec/openapi.json)
+        assert_matches("AuthenticationInitResponse", resp.json.return_value)
         with patch.object(client, "_request_with_retry", return_value=resp) as req:
             result = client._authenticate_with_xades(CHALLENGE)
 
-        assert result["referenceNumber"] == "REF-123"
+        assert result["referenceNumber"] == ref
         args, kwargs = req.call_args
         assert args[0] == "POST"
         assert args[1].endswith("/v2/auth/xades-signature")

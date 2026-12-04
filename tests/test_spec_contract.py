@@ -1,0 +1,46 @@
+"""Self-tests of tests/spec_contract.py: a validator that cannot reject anything would let
+wrong KSeF mocks pass silently."""
+
+from tests.spec_contract import validate
+
+GOOD_TOKEN = {"token": "T", "validUntil": "2099-01-01T00:00:00Z"}
+
+
+def test_accepts_valid_payload():
+    assert validate("AuthenticationTokenRefreshResponse", {"accessToken": GOOD_TOKEN}) == []
+
+
+def test_rejects_missing_required_key():
+    errs = validate("AuthenticationTokenRefreshResponse", {"accessToken": {"token": "T"}})
+    assert any("validUntil" in e and "required" in e for e in errs)
+    assert validate("AuthenticationTokenRefreshResponse", {})
+
+
+def test_rejects_wrong_type_and_naive_datetime():
+    assert validate("TokenInfo", {"token": 5, "validUntil": "2099-01-01T00:00:00Z"})
+    assert validate("TokenInfo", {"token": "T", "validUntil": "2099-01-01T00:00:00"})  # no tz
+    assert validate("TokenInfo", ["not", "an", "object"])
+
+
+def test_rejects_out_of_enum_and_bad_length():
+    bad_enum = {"type": "nip", "value": "1234567890"}
+    assert any("enum" in e for e in validate("AuthenticationContextIdentifier", bad_enum))
+    assert validate("AuthenticationContextIdentifier", {"type": "Nip", "value": "1234567890"}) == []
+    assert any("minLength" in e or "maxLength" in e
+               for e in validate({"$ref": "#/components/schemas/ReferenceNumber"}, "short"))
+
+
+def test_rejects_out_of_range_number_and_array_bounds():
+    assert any("below minimum" in e for e in validate({"type": "integer", "minimum": 1}, 0))
+    assert any("above maximum" in e for e in validate({"type": "number", "maximum": 1.5}, 2))
+    assert validate({"type": "integer", "minimum": 1, "exclusiveMinimum": True}, 1)
+    assert validate({"type": "integer", "exclusiveMaximum": 5}, 5)
+    assert validate({"type": "integer"}, True)  # bool is not an integer
+    assert any("minItems" in e for e in validate({"type": "array", "minItems": 2, "items": {}}, [1]))
+    assert any("maxItems" in e for e in validate({"type": "array", "maxItems": 1, "items": {}}, [1, 2]))
+
+
+def test_pattern_is_checked():
+    ok = "1234567890-20260101-ABCDEF123456-AB"
+    assert validate("KsefNumber", ok) == []
+    assert any("pattern" in e for e in validate("KsefNumber", "1234567890-20260101-abcdef123456-AB"))
