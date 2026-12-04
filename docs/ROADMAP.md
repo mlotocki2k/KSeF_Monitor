@@ -513,6 +513,11 @@ Plan: [2026-09-23-ksef-api-2.8-adaptation.md](superpowers/plans/2026-09-23-ksef-
 - [x] Baseline OpenAPI PRD/TEST/DEMO → 2.9.0 (2026-10-16)
 - [x] Baseline OpenAPI DEMO → build `2.9.0-tr-20261028.1` (2026-11-06). Jedyna zmiana: przykład odpowiedzi `GET /rate-limits` → `global.perSecond` z `-1` na `75` (TEST ma `75` od 2.9.0, PRD nadal `-1`). Schematy bez zmian. Changelog MF i komunikaty techniczne (stan 06.11.2026) nie wspominają o włączeniu limitu globalnego per IP — radar: możliwa zapowiedź włączenia (hipoteza); monitor nie woła `/rate-limits`.
 
+**KSeF API 2.10.0 / 2.10.1 / 2.11.0** (TEST 2.10.0 16.11, 2.10.1 25.11, 2.11.0 02.12; DEMO 2.10.1 26.11, 2.11.0 08.12; PRD 2.10.1 01.12, 2.11.0 10.12.2026) — bez zmian w kodzie (analiza 2026-12-04). Żaden endpoint nie zniknął. Monitor używa dwóch operacji oznaczonych jako przestarzałe: `GET /auth/{referenceNumber}` i `GET /auth/sessions` — wspierane do **15.06.2027**, zastępcy `GET /auth/rev2/{referenceNumber}` i `GET /auth/sessions/rev2` (bez `authenticationMethod`, z `authenticationMethodInfo`, które kod już czyta). Zapowiadane usunięcie `authenticationMethod` 16.11.2026 nie nastąpiło. Pozostałe zmiany w używanych endpointach są dodatkowe: nagłówki `x-ms-meta-acquisition-date` i `x-ms-meta-permanent-storage-date` w `GET /invoices/ksef/{ksefNumber}`, przykłady błędów certyfikatu w statusie auth z kodem `460` zamiast `400` (kod i tak traktuje każdy kod ≠ 100/200 jako błąd). Nowe, nieużywane: tokeny `rev2` + `approve` (DEMO/PRD od 01.01.2027), `GET /tokens/limits`, `/internal-ids` (2.11.0). Przykład `global.perSecond` w `GET /rate-limits` wrócił do `-1` na wszystkich środowiskach.
+
+- [x] Baseline OpenAPI PRD/DEMO → 2.10.1, TEST → 2.11.0 (2026-12-04)
+- [ ] Migracja `GET /auth/{referenceNumber}` i `GET /auth/sessions` na rewizje `rev2` — przed 15.06.2027
+
 **Zależności:** v0.5
 **DoD:** monitor wykrywa nowe faktury i wysyła push w jednym tanim API call; artefakty pobierane niezależnie; konfigurowalny interwał pollingu; UPO faktur sprzedażowych pobierane i zapisywane gdy `fetch_upo=true`; klient wysyła `publicKeyId` w `/auth/ksef-token` przed PRD 11.05.2026; logowanie certyfikatem XAdES przez `POST /auth/xades-signature` jako alternatywa dla tokenu; specy demo i prod zaktualizowane; testy aktualne.
 
