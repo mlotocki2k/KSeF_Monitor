@@ -1,6 +1,37 @@
 # TODO — KSeF Monitor (Docker)
 
-Stan na: 2026-05-06 (branch `test`, commit `3b35cd7` + bump `0.5.3`).
+Stan na: 2026-12-07 — `main` = 0.5.6 (PROD), `test` = 0.6.5 + zmiany grudniowe (wdrożone na TEST), `release/0.6.6` = `test` + merge `main`, wersja 0.6.6 (gotowa do merge na `main`).
+Sekcje 0.5.x poniżej zostają jako historia; scenariusze user-testu nadal obowiązują dla merge `test` → `main`.
+
+### Release 0.6.6 → `main` (gałąź `release/0.6.6`) — zastępuje `release/0.6.5`
+
+Gałąź = `origin/test` + merge `origin/main` (konflikty jak w 0.6.5: wersje, requirements, SSRF guard na korzyść `test`;
+CHANGELOG z wpisami 0.5.5/0.5.6 z `main`; `.github/workflows` scalone — Gitea-kompatybilne listowanie issue z `main` +
+deduplikacja komentarzy i matrix 3.11/3.12 z `test`). Suite: 1213 passed. Notatki do wydania: `docs/releases/v0.6.6.md`.
+
+**Merge na `main` = automatyczny deploy PROD** (`.gitea/workflows/ci.yml` → `docker-synology.yml@v0.24.0`, obraz `:latest`,
+`docker.krzewiny.net`, compose z `deploy/synology/compose.yaml`) — pierwszy prodowy deploy tą ścieżką; od tej chwili Gitea
+nie odpala `.github/workflows` na `main` (boty spec/deps tylko na GitHubie).
+
+Kroki ręczne na NAS (user, sesja DSM/SSH — nie agent):
+- [x] Kopia compose: `compose_pre_066.yml` (2026-12-07). Stan PROD: `compose.yaml`, obraz `ghcr.io/mlotocki2k/ksef_monitor:latest`, porty/bindy zgodne z `deploy/synology/compose.yaml`
+- [ ] Digest obecnego obrazu (do wycofania — `:latest` w GHCR po merge na `main` też stanie się 0.6.6): `docker inspect --format '{{index .RepoDigests 0}}' "$(docker inspect -f '{{.Image}}' ksef-monitor)"`
+- [ ] **Przed merge:** `mv /volume1/docker/ksef_monitor/compose.yaml /volume1/docker/ksef_monitor/compose.yaml.pre-0.6.6` — `remote-deploy.sh` pracuje na `docker-compose.yml` (tworzy go z `deploy/synology/compose.yaml`, gdy brak) i woła `docker compose` bez `-f`; przy obu plikach Compose v2 wybiera `compose.yaml`, więc deploy wziąłby stary plik z obrazem z GHCR. Działający kontener nie zatrzymuje się od samego przeniesienia pliku
+- [x] Digest 0.5.6 do wycofania: `ghcr.io/mlotocki2k/ksef_monitor@sha256:a65cc631f680b07271de9c96626c42db089d0e626a7b752de2e6d3bd0993e632`; backup `/data/db/invoices.db.backup-20261207` (`ok`, 80 faktur); `compose.yaml` → `compose.yaml.pre-0.6.6` (2026-12-07)
+- [x] Uprawnienia: katalog `mlotocki:users` 755 — `cdeploy` NIE utworzy `docker-compose.yml` → tworzy go user (treść 1:1 z `deploy/synology/compose.yaml`, sha256 `aacf21f0…d7e3`) + `.env` z `MKSEF_TAG=latest` (ręczne `docker compose up` nie pobierze `:test`)
+- [x] Stary compose PROD miał `restart: unless-stopped` i sieć `10.90.26.0/24` — dodane do szablonu w repo
+- [ ] Backup bazy (spójna kopia działającego SQLite): `docker exec ksef-monitor python3 -c "import json,sqlite3; p=json.load(open('/data/config.json')).get('database',{}).get('path','/data/invoices.db'); sqlite3.connect(p).backup(sqlite3.connect(p+'.backup-20261207')); print('backup:', p+'.backup-20261207')"` (ścieżka bazy z `config.json`, domyślnie `/data/invoices.db`; kopia obok, w `./data` na hoście). Sprawdzenie kopii: `docker exec ksef-monitor python3 -c "import json,sqlite3; p=json.load(open('/data/config.json')).get('database',{}).get('path','/data/invoices.db')+'.backup-20261207'; c=sqlite3.connect(p); print(c.execute('pragma integrity_check').fetchone()[0], c.execute('select count(*) from invoices').fetchone()[0])"` → `ok <liczba faktur>`; bez `ok` — STOP
+- [ ] Porównanie compose: `ls /volume1/docker/ksef_monitor/` (nazwa pliku compose), potem porównać z `deploy/synology/compose.yaml` z repo (porty 8888/8999, bindy `./config.json:/data/config.json:ro` i `./data:/data`, `cap_drop: ALL` + 5 `cap_add`, `no-new-privileges`). Różnica w portach lub bindach = STOP przed merge: najpierw uzgodnić `deploy/synology/compose.yaml` (osobny commit na `release/0.6.6`), bo deploy podmieni compose na hoście
+- [ ] Config PROD: `grep -n date_type /volume1/docker/ksef_monitor/config.json` — brak klucza = nowy default `PermanentStorage`
+- [ ] (Wg pamięci 25.09) user-test scenariuszy na TEST — decyzja usera 2026-12-07: pełny release
+
+Agent po potwierdzeniu powyższego:
+- [ ] Merge `release/0.6.6` → `main` (`--no-ff`), push `origin main`
+- [ ] Gitea CI na `main` success; `curl http://docker.krzewiny.net:8888/api/v1/monitor/health` → `"version":"0.6.6"`
+- [ ] Po pierwszym cyklu (≤ interwał pollingu): `curl -s http://docker.krzewiny.net:8999/metrics | grep -E '^ksef_(monitor_up|last_check_timestamp|auth_failures_total)'` — `monitor_up 1`, świeży `last_check`, brak nowych `auth_failures`; user: `docker logs --tail 200 ksef-monitor` bez błędów migracji (alembic) i z zakończonym cyklem; jedna faktura w UI
+- [ ] **Wycofanie** (gdy health/cykl/migracje zawiodą): user na NAS — `docker stop ksef-monitor`; przywrócić bazę z `*.backup-20261207` (nadpisać plik bazy kopią); usunąć `docker-compose.yml`, przywrócić `compose.yaml.pre-0.6.6` → `compose.yaml` z `image:` ustawionym na zapisany digest (`ghcr.io/mlotocki2k/ksef_monitor@sha256:…`, nie `:latest`) i `docker compose up -d`; agent — `git revert -m 1 <merge>` na `main` dopiero za zgodą (kolejny push = kolejny deploy)
+- [ ] Tag `v0.6.6` na commicie merge (push na Gitea → mirror GitHub), GitHub release z `docs/releases/v0.6.6.md`
+- [ ] Zamknąć/zaktualizować issues botów (Gitea #1/#2, GitHub #35)
 
 Aplikacja Docker — uruchamiana jako kontener (`docker-compose` / `docker stack`).
 Wszystkie instrukcje CLI poniżej zakładają kontekst kontenera (`docker exec -it ksef-monitor ...`).
@@ -10,6 +41,9 @@ Wszystkie instrukcje CLI poniżej zakładają kontekst kontenera (`docker exec -
 ## Pre-prod (branch `test`, 0.5.3)
 
 Release `test` → `main` gating: **manualny user-test + iOS app v1.1.1 w App Store** (patrz `memory/project_release_gating.md`).
+
+> **2026-09-25:** warunek iOS spełniony — App Store serwuje Monitor KSeF **1.2.2** (wydanie 2026-08-20;
+> sprawdzone `itunes.apple.com/lookup?id=6759834557`). Blokerem pozostaje **manualny user-test** (lista niżej).
 
 ### 0.5.2 baseline (UI auth audit remediation)
 - [x] V5-12 cookie session
@@ -27,22 +61,22 @@ Release `test` → `main` gating: **manualny user-test + iOS app v1.1.1 w App St
 - [x] **GUI: progress 50% pod "Ukończony"** — bump `windows_completed` na failure path. Nowy status `completed_with_errors`.
 - [x] **GUI: per-window history** — phase 8 migration `initial_load_windows`, endpoint, toggle table.
 - [x] **GUI: logo↔menu spacing** — `ml-2 sm:ml-4` na `<nav>`.
-- [x] **iOS App Store status** — amber notice w `/ui/push` + README pointujące na `kontakt@krzewilabs.pl` po TestFlight.
+- [x] **iOS App Store status** — amber notice w `/ui/push` + README (historyczne — dot. TestFlight). **Nieaktualne od v1.1.2 (2026-07-08): parowanie push w App Store; README zaktualizowany.** Amber notice usunięty — `app/ui/templates/push.html` zawiera już tylko link „Pobierz Monitor KSeF z App Store” (sprawdzone 2026-09-25).
 
 ### User testing scenariuszy
 - [ ] Fresh install (czysty volume): `/ui/login` → 303 → `/ui/setup` wizard → username/pass → login → dashboard
 - [ ] Upgrade z v0.5.0 z istniejącym `auth_token`: bootstrap `admin` = `auth_token`, login, zmiana hasła w `/ui/account`
 - [ ] Przycisk "Sprawdź" w navbar → status 200, flash "Check scheduled"
 - [ ] Bearer `Authorization: Bearer <token>` curl na `/api/v1/invoices` → działa
-- [ ] iOS pairing flow (push pairing code z `/ui/push` → TestFlight v1.1.x)
+- [ ] iOS pairing flow (push pairing code z `/ui/push` → App Store v1.1.2+)
 - [ ] Rate limity: `/ui/login` 5/min, `/ui/setup` 3/min
 - [ ] Password change → revoke wszystkich sesji → wymuszone ponowne logowanie
 - [ ] Visual QA dark theme: navbar, dashboard, lista faktur, push, setup, login
 - [ ] **Initial load fresh**: dłuższy zakres (>90 dni) → wszystkie okna succeed, faktury w DB, "Ukończony" 100%
 - [ ] **Initial load history view**: toggle "Pokaż historię okien" → tabelka per-window, statusy OK/FAIL, durations
 - [ ] **Audit log INFO**: `docker logs ksef-monitor 2>&1 | grep "UI login session created"` po loginie → widoczne
-- [ ] Merge `test` → `main` (po zielonym user-test + iOS v1.1.1 prod)
-- [ ] Bump Docker image tag `v0.5.3` po merge
+- [ ] Merge `test` → `main` (po zielonym user-test; warunek iOS spełniony — patrz wyżej)
+- [ ] Docker image tag `v0.6.x` po merge (dziś `main` = 0.5.6)
 
 ---
 
@@ -58,12 +92,39 @@ Release `test` → `main` gating: **manualny user-test + iOS app v1.1.1 w App St
 - [ ] Light-mode toggle (obecnie dark-only — aligned z iOS default appearance)
 - [ ] Respektuj `prefers-color-scheme` media query (opcjonalnie)
 
+### KSeF API — przestarzałe operacje (następna wersja, termin 15.06.2027)
+- [x] `GET /v2/auth/{ref}` → `GET /v2/auth/rev2/{ref}` oraz `GET /v2/auth/sessions` → `/auth/sessions/rev2` (2026-12-07, `feature/ksef-tokens-2027-auth-rev2`; rev2 potwierdzone na TEST/DEMO/PROD).
+
+
+### Ważność tokenów KSeF 2027 (przed 01.01.2027 / najpóźniej przed 30.11.2027)
+Projekt rozporządzenia: nowe tokeny max 365 dni (w API bez `validTo` = 90 dni), tokeny sprzed 01.01.2027 do 30.11.2027, bez auto-odnawiania. `GET /tokens/rev2` z `validFrom`/`validTo` na PROD od 01.01.2027.
+- [x] (2026-12-07) `_wait_for_auth_status` (`app/ksef_client.py:686-718`): kod 450 z detalem „Token poza okresem ważności” → czytelny błąd „token wygasł” + powiadomienie, zamiast `Unexpected processing code`.
+- [x] (2026-12-07) Odczyt `validTo` po zalogowaniu (`GET /tokens/rev2`, 404 przed rev2 = brak danych, nie błąd) → metryka + Pushover przed wygaśnięciem (np. 14 i 3 dni).
+- [x] (2026-12-07) `KSEF_TOKEN.md`: przy generowaniu tokenu ustawić ważność do 365 dni (pliku CONFIGURATION.md nie ma).
+- Źródła (sprawdzone 30.11.2026): OpenAPI `api{,-demo,-test}.ksef.mf.gov.pl/docs/v2/openapi.json`, `CIRFMF/ksef-docs` `api-changelog.md` 2.10.0/2.10.1, artykuł ifirma 19.11.2026 (projekt rozporządzenia RCL 138/2026 — jeszcze nie ogłoszony). Pamięć: `project_ksef_token_validity_2027` (slug `-monitor-ksef-monitor-ksef-ios`).
+
 ---
 
-## v0.6 (Lightweight Polling) — planowany
+## v0.6 (Lightweight Polling) — zaimplementowane, otwarte weryfikacje
 
-Zgodnie z `ROADMAP.md` §v0.6. Skupia się na rozdzieleniu detekcji nowych
-faktur od pobierania artefaktów (oszczędność API calls KSeF).
+Implementacja z `ROADMAP.md` §v0.6 (pkt 1–7) zamknięta na `test` (0.6.0–0.6.3);
+adaptacja KSeF API 2.7.x/2.8.x (pkt 8): faza A = 0.6.4 (na `test`), faza B = 0.6.5 na `feat/ksef-api-2.8-phase-b`.
+Kod bez zmian wymaga już tylko danych z żywego KSeF albo rolloutu PRD:
+
+- [ ] (Opcjonalnie) **sonda granicy `dateRange` na TEST** — czy da się odpytywać pełne 100 dni zamiast 99 — `examples/probe_date_range.py` (7 wywołań metadata, sesja unieważniana na końcu):
+  ```bash
+  read -rs KSEF_TOKEN && export KSEF_TOKEN   # token TEST, bez echa
+  export KSEF_NIP=<nip>
+  python examples/probe_date_range.py
+  ```
+  Wynik (max przyjęty span) wpisać do `ROADMAP.md` §v0.6 pkt 8.
+- [x] **0.6.5: `dateRange` 90 → 100 dni** (`MAX_DATE_RANGE_DAYS`, `MAX_WINDOW_DAYS`; span 99 dni) — live spec PRD z „100 dni w strefie UTC” potwierdzony 25.09.2026.
+- [x] **0.6.5: baseline `spec/openapi.json` (PRD) → 2.8.1.**
+- [ ] **E2E UPO** na żywym KSeF — wymaga tokenu z uprawnieniem `Introspection` (§4).
+- [ ] **E2E logowania certyfikatem XAdES** — wymaga prawdziwego `.p12` (§7).
+- [ ] **Operacyjne potwierdzenie limitów TEST = PRD** (§5).
+- [ ] (Opcjonalnie) wrapper `/testdata/rate-limits` — endpoint już dostępny na TEST (§5).
+- [x] Issues bota driftu Gitea #4, #5 zamknięte 25.09.2026 (po pushu 0.6.4). Po pushu 0.6.5: zamknąć Gitea #6 i GitHub #67/#68/#69 (drift), odpowiedzieć na issues zależności.
 
 ---
 
@@ -75,14 +136,18 @@ faktur od pobierania artefaktów (oszczędność API calls KSeF).
 
 ## Stan branchy (versions audit)
 
-| Branch | `app/__init__.py` | `pyproject.toml` | PDF footer |
-|---|---|---|---|
-| `main` | `"2.0.0"` ⚠ | `"0.4.0"` ⚠ | `v0.3` ⚠ (hardcoded, przed V5-17) |
-| `test` | `"0.5.3"` ✓ | `"0.5.3"` ✓ | `v{{ app_version }}` ✓ (V5-17) |
+Stan 2026-09-25 (`git show origin/<branch>:…`):
 
-**Main jest niespójny** (trzy różne wersje w trzech miejscach). Decyzja:
-czekamy z naprawą do merge `test` → `main` — wtedy jednym ruchem
-wyrównane do 0.5.3. Patrz `memory/project_release_gating.md`.
+| Branch | `app/__init__.py` | `pyproject.toml` | PDF footer | Migracje alembic |
+|---|---|---|---|---|
+| `main` | `"0.5.6"` ✓ | `"0.5.6"` ✓ | `v{{ app_version }}` ✓ | phase1–8 |
+| `test` | `"0.6.4"` ✓ | `"0.6.4"` ✓ | `v{{ app_version }}` ✓ | phase1–8 |
+| `feat/ksef-api-2.8-phase-b` | `"0.6.5"` ✓ | `"0.6.5"` ✓ | `v{{ app_version }}` ✓ | phase1–8 |
+
+Niespójność wersji na `main` (2.0.0 / 0.4.0 / v0.3) zniknęła, gdy na `main` weszły wydania 0.5.2 i 0.5.3
+(`b21ea8a`, `44cd16c` — UI auth V5-12…V5-17). `test` wyprzedza `main` o 59 commitów (po merge 0.6.4); `main` ma 23 commity
+spoza `test` — cherry-picki i backporty: sync spec OpenAPI, bump zależności (cryptography, fastapi/starlette),
+poprawki CI etykiet issue, webhook `allow_private_network`, runtime bez pip, usunięcie ostrzeżenia App Store.
 
 ---
 
@@ -96,6 +161,7 @@ Sprawdzić każdy wariant konfiguracji w docker-compose:
 - [ ] **Prod + reverse-proxy (`ui_public=true`)**: UI bypass, ale cookie resolver wciąż populuje `ui_username` → navbar kompletny, `/ui/account` działa
 - [ ] **Docker Swarm + secrets**: `API_AUTH_TOKEN` z secret file → operator-supplied path, bootstrap admin przy pustej DB
 - [ ] **Upgrade 0.5.0 → 0.5.3**: `alembic upgrade head` doda phase5/6/7/8 (ui_users + ui_sessions + ui_login_attempts + initial_load_windows); main.py bootstrap → `admin` z istniejącym `auth_token`
+- [ ] **Upgrade 0.5.6 (`main`) → 0.6.x**: te same migracje phase1–8 po obu stronach — start bez zmian schematu, dane i sesje UI zachowane
 
 ---
 

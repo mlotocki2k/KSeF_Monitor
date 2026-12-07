@@ -137,9 +137,9 @@ Po uzyskaniu tokena, uzupełnij `config.json`:
 
 ## Ważność tokena
 
-- Tokeny KSeF mają **ograniczoną ważność** — sprawdź datę wygaśnięcia w portalu
-- Zalecenie: ustaw sobie przypomnienie o odnowieniu tokena przed wygaśnięciem
-- Po wygaśnięciu tokena monitor przestanie działać — w logach pojawią się błędy autentykacji
+- Tokeny KSeF mają **ograniczoną ważność** i nie odnawiają się automatycznie. Od 01.01.2027 nowy token może mieć ważność **do 365 dni** — przy generowaniu ustaw najdłuższą dostępną datę ważności (w API bez podanej daty KSeF nadaje 90 dni). Token wygenerowany przed 01.01.2027 jest ważny najdłużej do 30.11.2027 (KSeF TEST zwraca dla takiego tokena `validTo = 2027-11-30T23:00:00Z`).
+- **Monitor ostrzega sam** (logowanie tokenem): raz na dobę odczytuje datę ważności z KSeF (`GET /v2/tokens/rev2/{numer referencyjny tokena}`), wystawia metrykę `ksef_token_valid_until_timestamp_seconds` i wysyła powiadomienie **„KSeF token expires soon”** 14 dni (priorytet 0) i 3 dni (priorytet 1) przed wygaśnięciem. Na DEMO i PROD odczyt działa od 30.12.2026 / 01.01.2027 — wcześniej monitor po prostu nie ma tej daty (bez błędu i bez powiadomienia). Po restarcie kontenera ostrzeżenie dla tego samego progu może przyjść ponownie.
+- Po wygaśnięciu tokena logowanie kończy się kodem **450** — log i powiadomienie o błędzie cyklu podają przyczynę z KSeF i co zrobić (patrz niżej).
 
 **Rotacja tokena:**
 1. Wygeneruj nowy token w portalu KSeF (kroki 3-6)
@@ -150,6 +150,14 @@ Po uzyskaniu tokena, uzupełnij `config.json`:
 ---
 
 ## Rozwiązywanie problemów
+
+### Token wygasł albo jest nieprawidłowy — kod 450
+
+```
+ERROR - KSeF authentication failed (450: Uwierzytelnianie zakończone niepowodzeniem z powodu błędnego tokenu; Nieprawidłowy token.) — generate a new KSeF token in the KSeF application (validity up to 365 days) and update ksef.token
+```
+
+Szczegół po średniku pochodzi z KSeF (np. „Token poza okresem ważności”, „Token unieważniony”, „Token nieaktywny”). Wygeneruj nowy token (kroki 3-6) i podmień go (rotacja wyżej). Inne kody statusu logowania: **460** — certyfikat (nieważny, odwołany, zawieszony, łańcuch), **415** — brak uprawnień w kontekście NIP, **425** — uwierzytelnienie unieważnione, **470/480** — logowanie zablokowane (kontakt z MF). Każdy nieudany login jest liczony raz w `ksef_auth_failures_total{status_code}` z kodem KSeF.
 
 ### Token nie działa — błąd autentykacji
 

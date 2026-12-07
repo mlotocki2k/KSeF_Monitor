@@ -20,8 +20,16 @@ class PrometheusMetrics:
 
     Metrics exposed:
     - ksef_last_check_timestamp: Unix timestamp of last KSeF API check
-    - ksef_new_invoices_total: Total count of new invoices by subject_type
-    - ksef_monitor_up: Health check - 1 if monitor is running
+    - ksef_new_invoices_total: Total count of new invoices by subject_type (counter with labels)
+    - ksef_monitor_up: Health check gauge - 1 if monitor is running, 0 otherwise
+    - ksef_auth_failures_total: Total number of KSeF API authentication failures counter with status_code label
+    - ksef_api_requests_total: Total KSeF API requests (v0.4) counter with endpoint and status_code labels
+    - ksef_api_response_time_seconds: Histogram of KSeF API response times in seconds per endpoint
+    - ksef_api_rate_limit_waits_total: Counter tracking rate limiter wait events before request execution
+    - ksef_api_rate_limit_remaining: Gauge showing remaining API calls available in current window
+    - ksef_artifacts_pending_total: Number of artifacts pending download grouped by type label
+    - ksef_rest_api_requests_total: Total REST API requests counter with endpoint and method labels
+    - ksef_token_valid_until_timestamp_seconds: Expiry (unix time) of the configured KSeF token; NaN when unknown
     """
 
     def __init__(self, port: int = 8000, bind_address: str = '127.0.0.1'):
@@ -106,6 +114,14 @@ class PrometheusMetrics:
             labelnames=['endpoint', 'method'],
         )
 
+        # Metric: KSeF token expiry (validTo of the configured token; NaN = unknown)
+        self.token_valid_until = Gauge(
+            'ksef_token_valid_until_timestamp',
+            'Unix timestamp when the configured KSeF token expires (NaN = unknown)',
+            unit='seconds'
+        )
+        self.token_valid_until.set(float('nan'))
+
         # Initialize as running
         self.monitor_up.set(1)
 
@@ -165,6 +181,10 @@ class PrometheusMetrics:
         """
         self.auth_failures_total.labels(status_code=str(status_code)).inc()
         logger.debug(f"Prometheus: Incremented auth_failures_total[{status_code}]")
+
+    def set_token_valid_until(self, valid_until: Optional[datetime]) -> None:
+        """Set the KSeF token expiry gauge; None (unknown) sets NaN instead of a stale value."""
+        self.token_valid_until.set(valid_until.timestamp() if valid_until else float('nan'))
 
     def set_monitor_up(self, is_up: bool):
         """
