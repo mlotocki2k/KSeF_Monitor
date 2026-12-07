@@ -6,6 +6,15 @@ All notable changes to KSeF Monitor are documented here.
 
 ### Changed
 
+- **KSeF tokens 2027 + auth rev2 (2026-12-07):** the login status poll and the session list use
+  `GET /auth/rev2/{referenceNumber}` and `GET /auth/sessions/rev2` (the old revisions are sunset on
+  15.06.2027). A failed login now says why: KSeF status code, description and details (control
+  characters replaced, token masked, length capped) plus a hint for 450 (token), 460 (certificate),
+  415, 425, 470 and 480; the message reaches the cycle error notification and each failed login is
+  counted once in `ksef_auth_failures_total` with the KSeF code. With token login the monitor reads the
+  token's `validTo` once a day (`GET /tokens/rev2/{referenceNumber}`), exposes
+  `ksef_token_valid_until_timestamp_seconds` (NaN when unknown) and sends "KSeF token expires soon"
+  14 and 3 days before expiry. Verified on KSeF TEST.
 - **Python 3.10 dropped (2026-12-07):** `requires-python >=3.11`, GitHub test matrix 3.11/3.12.
   reportlab 5.1.3 requires pillow>=13 and pillow 13 requires Python 3.11; the last pillow 12.x
   (12.3.0) has open advisories, so keeping 3.10 would mean shipping a vulnerable pillow. The

@@ -26,6 +26,42 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# What to do for a failed authentication status (GET /auth/rev2/{referenceNumber}).
+_AUTH_STATUS_HINTS = {
+    450: "generate a new KSeF token in the KSeF application (validity up to 365 days) and update ksef.token",
+    460: "check the certificate (validity, revocation, suspension, trust chain) and replace it if needed",
+    415: "the token or certificate has no permission in this NIP context; check the permissions in KSeF",
+    425: "the authentication was revoked; log in again or generate a new KSeF token",
+    470: "authentication refused; contact the Ministry of Finance (KSeF support)",
+    480: "authentication blocked (suspected security incident); contact the Ministry of Finance (KSeF support)",
+}
+_AUTH_TEXT_MAX_LEN = 400  # description + details from KSeF (external input), before the hint
+# First segment of a KSeF token ("<referenceNumber>|<context>|<hash>")
+_TOKEN_REF_RE = re.compile(r"\d{8}-[A-Z]{2}-[0-9A-F]{10}-[0-9A-F]{10}-[0-9A-F]{2}")
+
+
+def _clean_external_text(text: str, secrets=()) -> str:
+    """Mask secrets and replace control characters (log injection) in text from KSeF."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
+def describe_auth_status(code: int, description: str, details: Optional[List[str]], *, secrets=()) -> str:
+    """Readable message for a failed KSeF authentication status, with a hint for known codes.
+
+    `description`/`details` come from KSeF: control characters are replaced, `secrets`
+    (the KSeF token and its reference number) masked, and their length capped.
+    """
+    parts = [str(description or "").strip()]
+    if isinstance(details, list):
+        parts += [d.strip() for d in details if isinstance(d, str) and d.strip()]
+    text = _clean_external_text("; ".join(p for p in parts if p), secrets)[:_AUTH_TEXT_MAX_LEN]
+    message = f"KSeF authentication failed ({code}: {text})"
+    hint = _AUTH_STATUS_HINTS.get(code)
+    return f"{message} — {hint}" if hint else message
+
 
 class KSeFQueryError(Exception):
     """Invoice query failed or returned an incomplete result.
@@ -98,6 +134,8 @@ class KSeFClient:
         self._ksef_public_key = None
         self._ksef_public_key_id = None  # publicKeyId selektora (rotacja kluczy KSeF v2.5.0)
         self.on_auth_failure = None  # Optional callback: on_auth_failure(status_code: int)
+        self.last_auth_error: Optional[str] = None  # why the last login failed (None after success)
+        self._auth_failure_reported = False  # on_auth_failure already called for this login
         self.prometheus_metrics = None  # Set externally from main.py
         self.session = requests.Session()
         self.session.verify = True  # Explicit TLS certificate verification
@@ -357,12 +395,27 @@ class KSeFClient:
                         self._extract_api_error_details(response))
         if self.refresh_access_token():
             return True
+        self._auth_failure_reported = False
         if self.authenticate():
             return True
         logger.error("Re-authentication failed")
-        if self.on_auth_failure:
-            self.on_auth_failure(401)
+        if not self._auth_failure_reported:  # count one failed login once (e.g. 450, not 450 + 401)
+            self._report_auth_failure(401)
         return False
+
+    def _report_auth_failure(self, status_code: int) -> None:
+        self._auth_failure_reported = True
+        if self.on_auth_failure:
+            self.on_auth_failure(status_code)
+
+    def _token_secrets(self) -> List[str]:
+        """The KSeF token and its reference number — masked in text from KSeF."""
+        if not isinstance(self.token, str) or not self.token:
+            return []
+        return [self.token, self.token.split("|", 1)[0]]
+
+    def _auth_failed_message(self, prefix: str) -> str:
+        return f"{prefix} — {self.last_auth_error}" if self.last_auth_error else prefix
 
     def authenticate(self) -> bool:
         """
@@ -375,6 +428,8 @@ class KSeFClient:
         Returns:
             True if authentication successful, False otherwise
         """
+        self.last_auth_error = None
+        self._auth_failure_reported = False
         if self.auth_method == "certificate":
             return self._authenticate_certificate_flow()
         try:
@@ -424,8 +479,8 @@ class KSeFClient:
             logger.error(f"Authentication failed: {e}")
             self._ksef_public_key = None
             self._ksef_public_key_id = None
-            if self.on_auth_failure:
-                self.on_auth_failure(0)
+            if not self._auth_failure_reported:
+                self._report_auth_failure(0)
             return False
 
     def _authenticate_certificate_flow(self) -> bool:
@@ -470,8 +525,8 @@ class KSeFClient:
 
         except Exception as e:
             logger.error(f"Certificate authentication failed: {e}")
-            if self.on_auth_failure:
-                self.on_auth_failure(0)
+            if not self._auth_failure_reported:
+                self._report_auth_failure(0)
             return False
 
     def _authenticate_with_xades(self, challenge: str) -> Optional[Dict]:
@@ -669,7 +724,9 @@ class KSeFClient:
     def _wait_for_auth_status(self, reference_number: str, authentication_token: str, max_attempts: int = 15) -> bool:
         """
         Wait for authentication to complete with exponential backoff.
-        Endpoint: GET /v2/auth/{referenceNumber}
+        Endpoint: GET /v2/auth/rev2/{referenceNumber} (GET /v2/auth/{referenceNumber} is
+        deprecated, sunset 15.06.2027). A failed status sets `last_auth_error` and reports
+        the KSeF status code (e.g. 450, 460) once via `on_auth_failure`.
         Requires Bearer authenticationToken (temporary token from ksef-token response)
 
         Backoff: 1s, 2s, 4s, 8s, 10s, 10s... (base=1, max=10)
@@ -682,7 +739,7 @@ class KSeFClient:
         Returns:
             True if authentication completed successfully
         """
-        url = f"{self.base_url}/{self.API_VERSION}/auth/{reference_number}"
+        url = f"{self.base_url}/{self.API_VERSION}/auth/rev2/{reference_number}"
 
         headers = {
             "Authorization": f"Bearer {authentication_token}"
@@ -694,15 +751,15 @@ class KSeFClient:
                 response.raise_for_status()
 
                 data = response.json()
-                processing_code = data.get("status", {}).get("code")
+                status = data.get("status") or {}
+                processing_code = status.get("code")
 
                 if processing_code == 200:
-                    # Log authentication method info (replaces deprecated authenticationMethod, removed 2026-11-16)
                     method_info = data.get("authenticationMethodInfo")
                     if method_info:
-                        logger.debug("Authentication method: category=%s, code=%s, name=%s",
-                                     method_info.get("category"), method_info.get("code"),
-                                     method_info.get("displayName"))
+                        logger.debug("Authentication method: category=%s, code=%s",
+                                     self._method_category(method_info), method_info.get("code"))
+                    self.last_auth_error = None
                     logger.info("Authentication completed successfully")
                     return True
                 elif processing_code == 100:
@@ -710,7 +767,11 @@ class KSeFClient:
                     logger.debug(f"Authentication in progress (attempt {attempt + 1}/{max_attempts}), retry in {delay}s...")
                     time.sleep(delay)
                 else:
-                    logger.error(f"Unexpected processing code: {processing_code}")
+                    self.last_auth_error = describe_auth_status(
+                        processing_code, status.get("description"), status.get("details"),
+                        secrets=self._token_secrets())
+                    logger.error(self.last_auth_error)
+                    self._report_auth_failure(processing_code if isinstance(processing_code, int) else 0)
                     return False
 
             except Exception as e:
@@ -723,7 +784,13 @@ class KSeFClient:
 
         logger.error("Authentication timeout")
         return False
-    
+
+    @staticmethod
+    def _method_category(method_info: Dict) -> Optional[str]:
+        """rev2: category is an object {code, rawCode, displayName}; the old revision used a string."""
+        category = method_info.get("category")
+        return category.get("code") if isinstance(category, dict) else category
+
     def _redeem_token(self, authentication_token: str) -> bool:
         """
         Redeem authentication for access and refresh tokens
@@ -826,7 +893,8 @@ class KSeFClient:
             # Ensure we're authenticated
             if not self.access_token:
                 if not self.authenticate():
-                    raise KSeFQueryError("Cannot query invoices: authentication failed")
+                    raise KSeFQueryError(
+                        self._auth_failed_message("Cannot query invoices: authentication failed"))
 
             url = f"{self.base_url}/{self.API_VERSION}/invoices/query/metadata"
 
@@ -880,9 +948,8 @@ class KSeFClient:
 
                 # If auth failed, _make_authenticated_request returns on_failure (all_invoices)
                 if response is all_invoices:
-                    raise KSeFQueryError(
-                        "Cannot query invoices: authentication failed during pagination"
-                    )
+                    raise KSeFQueryError(self._auth_failed_message(
+                        "Cannot query invoices: authentication failed during pagination"))
 
                 response.raise_for_status()
 
@@ -960,16 +1027,16 @@ class KSeFClient:
     def get_current_sessions(self) -> List[Dict]:
         """
         Get list of current active sessions
-        Endpoint: GET /api/v2/auth/sessions
-        
+        Endpoint: GET /api/v2/auth/sessions/rev2 (GET /auth/sessions is deprecated, sunset 15.06.2027)
+
         Returns:
             List of active sessions
         """
         if not self.access_token:
             return []
-        
+
         try:
-            url = f"{self.base_url}/{self.API_VERSION}/auth/sessions"
+            url = f"{self.base_url}/{self.API_VERSION}/auth/sessions/rev2"
             headers = {
                 "Authorization": f"Bearer {self.access_token}"
             }
@@ -979,18 +1046,57 @@ class KSeFClient:
 
             data = response.json()
             sessions = data.get('items', [])
-            # Log authentication method info per session (replaces deprecated authenticationMethod, removed 2026-11-16)
             for session in sessions:
                 method_info = session.get("authenticationMethodInfo")
                 if method_info:
                     logger.debug("Session auth method: category=%s, code=%s",
-                                 method_info.get("category"), method_info.get("code"))
+                                 self._method_category(method_info), method_info.get("code"))
             return sessions
 
         except Exception as e:
             logger.warning(f"Failed to get sessions: {e}")
             return []
-    
+
+    TOKEN_STATUS_TIMEOUT = 10
+
+    def get_token_valid_until(self) -> Optional[datetime]:
+        """Expiry (validTo, UTC) of the configured KSeF token, or None when unknown.
+
+        Endpoint: GET /v2/tokens/rev2/{referenceNumber} — the reference number is the token's
+        first segment; a session logged in with the token may read that token's own status.
+        Best effort: token login only, one direct request with the current access token (no
+        re-login, no refresh), and None on any problem — 404 before rev2 is live on
+        DEMO/PROD (30.12.2026 / 01.01.2027), HTTP or network errors, malformed data. Never
+        raises; the token and its reference number are not logged.
+        """
+        try:
+            if self.auth_method != "token" or not self.access_token:
+                return None
+            if not isinstance(self.token, str) or "|" not in self.token:
+                return None
+            reference = self.token.split("|", 1)[0]
+            if not _TOKEN_REF_RE.fullmatch(reference):
+                return None
+            url = f"{self.base_url}/{self.API_VERSION}/tokens/rev2/{reference}"
+            response = self._request_with_retry(
+                "GET", url, headers={"Authorization": f"Bearer {self.access_token}"},
+                timeout=self.TOKEN_STATUS_TIMEOUT)
+            if response.status_code != 200:
+                logger.debug("KSeF token validity unavailable (HTTP %s)", response.status_code)
+                return None
+            data = response.json()
+            valid_to = data.get("validTo") if isinstance(data, dict) else None
+            if not isinstance(valid_to, str):
+                return None
+            parsed = datetime.fromisoformat(valid_to)  # Python >= 3.11: 7-digit fractions, "Z"
+            if parsed.tzinfo is None:
+                return None
+            return parsed.astimezone(timezone.utc)
+        except Exception as e:
+            # exception text may carry the request URL (with the reference number)
+            logger.warning("KSeF token validity check failed (%s)", type(e).__name__)
+            return None
+
     def revoke_current_session(self):
         """
         Revoke the current authentication session

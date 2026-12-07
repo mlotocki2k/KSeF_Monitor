@@ -322,6 +322,28 @@ class TestPrometheusMetricsRealRegistry:
         samples, _ = self._samples(registry)
         assert samples[("ksef_monitor_up", ())] == 0.0
 
+    def test_token_valid_until_gauge(self, pm_and_registry):
+        """Plan 2026-12-04 Task 2: ksef_token_valid_until_timestamp_seconds (unit suffix added by
+        Gauge(unit='seconds')); None -> NaN so a stale value is never left behind."""
+        import math
+
+        pm, registry = pm_and_registry
+        valid_to = datetime(2027, 11, 30, 23, 0, tzinfo=timezone.utc)
+
+        pm.set_token_valid_until(valid_to)
+        samples, text = self._samples(registry)
+        assert samples[("ksef_token_valid_until_timestamp_seconds", ())] == valid_to.timestamp()
+        assert "# TYPE ksef_token_valid_until_timestamp_seconds gauge" in text
+
+        pm.set_token_valid_until(None)
+        samples, _ = self._samples(registry)
+        assert math.isnan(samples[("ksef_token_valid_until_timestamp_seconds", ())])
+
+        pm.set_token_valid_until(datetime(2028, 1, 1, tzinfo=timezone.utc))
+        samples, _ = self._samples(registry)
+        assert samples[("ksef_token_valid_until_timestamp_seconds", ())] == \
+            datetime(2028, 1, 1, tzinfo=timezone.utc).timestamp()
+
     def test_second_instance_on_same_registry_fails_loudly(self, pm_and_registry):
         """PrometheusMetrics has no registry parameter (it registers in whichever registry
         the metric classes target); a second instance on the same registry must raise

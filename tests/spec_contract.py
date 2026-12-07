@@ -9,25 +9,35 @@ import json
 import re
 from pathlib import Path
 
-_SPEC = json.loads(
-    (Path(__file__).resolve().parent.parent / "spec" / "openapi.json").read_text(encoding="utf-8")
-)
+_SPEC_DIR = Path(__file__).resolve().parent.parent / "spec"
+_SPEC = json.loads((_SPEC_DIR / "openapi.json").read_text(encoding="utf-8"))
 _SCHEMAS = _SPEC["components"]["schemas"]
+_SCHEMAS_BY_FILE = {"openapi.json": _SCHEMAS}
+
+
+def _schemas_for(spec):
+    """Component schemas of spec/<spec> (e.g. "openapi-test.json"); None = PROD spec/openapi.json."""
+    name = spec or "openapi.json"
+    if name not in _SCHEMAS_BY_FILE:
+        data = json.loads((_SPEC_DIR / name).read_text(encoding="utf-8"))
+        _SCHEMAS_BY_FILE[name] = data["components"]["schemas"]
+    return _SCHEMAS_BY_FILE[name]
 
 _DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _resolve(schema):
+def _resolve(schema, schemas=None):
     """Resolve $ref / allOf into one flat schema dict."""
+    schemas = _SCHEMAS if schemas is None else schemas
     if "$ref" in schema:
-        return _resolve(_SCHEMAS[schema["$ref"].rsplit("/", 1)[-1]])
+        return _resolve(schemas[schema["$ref"].rsplit("/", 1)[-1]], schemas)
     if "allOf" in schema:
         merged = {k: v for k, v in schema.items() if k != "allOf"}
         required = list(merged.get("required", []))
         props = dict(merged.get("properties", {}))
         for part in schema["allOf"]:
-            part = _resolve(part)
+            part = _resolve(part, schemas)
             required += part.get("required", [])
             props.update(part.get("properties", {}))
             for key in ("type", "enum", "pattern", "items", "format", "minimum", "maximum",
@@ -62,14 +72,16 @@ def _range_errors(schema, num, path):
     return errors
 
 
-def validate(schema, obj, path="$"):
+def validate(schema, obj, path="$", spec=None):
     """Return a list of contract violations (empty list = obj matches the schema).
 
-    `schema` is a component name (str) or an inline schema dict.
+    `schema` is a component name (str) or an inline schema dict. `spec` optionally names
+    another file under spec/ (e.g. "openapi-test.json"); default is PROD spec/openapi.json.
     """
+    schemas = _schemas_for(spec)
     if isinstance(schema, str):
-        schema = _SCHEMAS[schema]
-    schema = _resolve(schema)
+        schema = schemas[schema]
+    schema = _resolve(schema, schemas)
     if obj is None:
         return [] if schema.get("nullable") else [f"{path}: null not allowed"]
 
@@ -85,7 +97,7 @@ def validate(schema, obj, path="$"):
                 errors.append(f"{path}.{key}: required field missing")
         for key, sub in schema.get("properties", {}).items():
             if key in obj:
-                errors += validate(sub, obj[key], f"{path}.{key}")
+                errors += validate(sub, obj[key], f"{path}.{key}", spec)
     elif typ == "array":
         if not isinstance(obj, list):
             return errors + [f"{path}: expected array, got {type(obj).__name__}"]
@@ -94,7 +106,7 @@ def validate(schema, obj, path="$"):
         if "maxItems" in schema and len(obj) > schema["maxItems"]:
             errors.append(f"{path}: more than maxItems {schema['maxItems']}")
         for i, item in enumerate(obj):
-            errors += validate(schema.get("items", {}), item, f"{path}[{i}]")
+            errors += validate(schema.get("items", {}), item, f"{path}[{i}]", spec)
     elif typ == "string":
         if not isinstance(obj, str):
             return errors + [f"{path}: expected string, got {type(obj).__name__}"]
@@ -121,8 +133,8 @@ def validate(schema, obj, path="$"):
     return errors
 
 
-def assert_matches(schema_name, obj):
-    errors = validate(schema_name, obj)
+def assert_matches(schema_name, obj, spec=None):
+    errors = validate(schema_name, obj, spec=spec)
     assert not errors, f"{schema_name} contract violations: {errors}"
 
 

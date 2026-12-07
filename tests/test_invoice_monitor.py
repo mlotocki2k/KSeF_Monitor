@@ -1013,3 +1013,234 @@ class TestInvoiceMonitorPollingLimit:
         with patch("app.invoice_monitor.logger") as log:
             monitor._warn_if_polling_exceeds_limit()
         assert not log.warning.called
+
+
+# ── KSeF token expiry warning (plan 2026-12-04, Task 3) ───────────────────────────────────
+
+_TOKEN_REF = "20251010-EC-1DCE3E3000-12ECB5B36E-45"
+_TOKEN = f"{_TOKEN_REF}|nip-5265877635|" + "ab12" * 16
+
+
+class TestTokenExpiryWarning:
+    """InvoiceMonitor._check_token_expiry(): daily read of the token's validTo, Gauge,
+    warnings at 14 days (priority 0) and 3 days (priority 1), once per threshold per process."""
+
+    T0 = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    DAY = 86400.0
+
+    @pytest.fixture
+    def tm(self, monitor):
+        """monitor + injectable monotonic clock (the 24 h throttle must not need real sleeps)."""
+        monitor.ksef.token = _TOKEN
+        clock = {"t": 1000.0}
+        fake_time = MagicMock(wraps=__import__("time"))
+        fake_time.monotonic = lambda: clock["t"]
+        with patch("app.invoice_monitor.time", fake_time):
+            monitor._clock = clock
+            yield monitor
+
+    @staticmethod
+    def _sent(monitor):
+        """[(title, message, priority)] of notifications sent through the notifier."""
+        out = []
+        for call in monitor.notifier.send_notification.call_args_list:
+            args, kwargs = call
+            names = ("title", "message", "priority")
+            vals = dict(zip(names, args))
+            vals.update(kwargs)
+            out.append((vals["title"], vals["message"], vals.get("priority", 0)))
+        return out
+
+    def test_constants(self, monitor):
+        import app.invoice_monitor as mod
+
+        def const(name):
+            return getattr(InvoiceMonitor, name, getattr(mod, name, None))
+
+        assert const("TOKEN_EXPIRY_CHECK_SECONDS") == 86400
+        assert tuple(const("TOKEN_EXPIRY_WARN_DAYS")) == (14, 3)
+
+    def test_far_expiry_no_notification_gauge_set(self, tm):
+        valid_to = self.T0 + timedelta(days=20)
+        tm.ksef.get_token_valid_until.return_value = valid_to
+
+        tm._check_token_expiry(now=self.T0)
+
+        tm.notifier.send_notification.assert_not_called()
+        tm.notifier.send_error_notification.assert_not_called()
+        tm.metrics.set_token_valid_until.assert_called_once_with(valid_to)
+
+    def test_ten_days_left_one_notification_priority_0(self, tm):
+        valid_to = self.T0 + timedelta(days=10)
+        tm.ksef.get_token_valid_until.return_value = valid_to
+
+        tm._check_token_expiry(now=self.T0)
+
+        sent = self._sent(tm)
+        assert len(sent) == 1
+        title, message, priority = sent[0]
+        assert title == "KSeF token expires soon"
+        assert priority == 0
+        assert valid_to.strftime("%Y-%m-%d") in message          # 2026-12-17
+        assert "10" in message                                    # days left
+        assert _TOKEN not in message and _TOKEN_REF not in message
+        assert _TOKEN not in title and _TOKEN_REF not in title
+        tm.metrics.set_token_valid_until.assert_called_once_with(valid_to)
+
+    def test_second_call_within_24h_does_not_query(self, tm):
+        tm.ksef.get_token_valid_until.return_value = self.T0 + timedelta(days=10)
+        tm._check_token_expiry(now=self.T0)
+        tm.ksef.get_token_valid_until.reset_mock()
+        tm.metrics.set_token_valid_until.reset_mock()
+        tm.notifier.send_notification.reset_mock()
+
+        tm._clock["t"] += self.DAY - 1
+        tm._check_token_expiry(now=self.T0 + timedelta(hours=23))
+
+        tm.ksef.get_token_valid_until.assert_not_called()
+        tm.notifier.send_notification.assert_not_called()
+
+    def test_query_runs_again_after_24h(self, tm):
+        tm.ksef.get_token_valid_until.return_value = self.T0 + timedelta(days=20)
+        tm._check_token_expiry(now=self.T0)
+        tm._clock["t"] += self.DAY + 1
+
+        tm._check_token_expiry(now=self.T0 + timedelta(days=1))
+
+        assert tm.ksef.get_token_valid_until.call_count == 2
+
+    def test_same_threshold_not_repeated_within_process(self, tm):
+        """10 days and then 9 days left: the 14-day warning was already sent."""
+        valid_to = self.T0 + timedelta(days=10)
+        tm.ksef.get_token_valid_until.return_value = valid_to
+        tm._check_token_expiry(now=self.T0)
+        tm._clock["t"] += self.DAY + 1
+
+        tm._check_token_expiry(now=self.T0 + timedelta(days=1))
+
+        assert len(self._sent(tm)) == 1
+
+    def test_three_day_threshold_priority_1_then_silence(self, tm):
+        valid_to = self.T0 + timedelta(days=10)
+        tm.ksef.get_token_valid_until.return_value = valid_to
+        tm._check_token_expiry(now=self.T0)                                   # 14 d threshold
+        assert [p for _, _, p in self._sent(tm)] == [0]
+
+        tm._clock["t"] += self.DAY + 1
+        tm._check_token_expiry(now=self.T0 + timedelta(days=8))               # 2 days left
+        sent = self._sent(tm)
+        assert [p for _, _, p in sent] == [0, 1]
+        assert sent[1][0] == "KSeF token expires soon"
+        assert valid_to.strftime("%Y-%m-%d") in sent[1][1]
+        assert _TOKEN not in sent[1][1] and _TOKEN_REF not in sent[1][1]
+
+        tm._clock["t"] += self.DAY + 1
+        tm._check_token_expiry(now=self.T0 + timedelta(days=9))               # 1 day left
+        assert len(self._sent(tm)) == 2                                       # 3-day already sent
+
+    def test_first_seen_inside_three_day_window_sends_single_priority_1(self, tm):
+        """Process (re)started with 2 days left: one warning (priority 1), not two."""
+        tm.ksef.get_token_valid_until.return_value = self.T0 + timedelta(days=2)
+
+        tm._check_token_expiry(now=self.T0)
+
+        assert [p for _, _, p in self._sent(tm)] == [1]
+
+    def test_expired_token_no_expires_soon_warning(self, tm):
+        """Review Focus 5: validTo in the past -> the login itself reports 450 (Task 1)."""
+        valid_to = self.T0 - timedelta(days=1)
+        tm.ksef.get_token_valid_until.return_value = valid_to
+
+        tm._check_token_expiry(now=self.T0)
+
+        tm.notifier.send_notification.assert_not_called()
+        tm.notifier.send_error_notification.assert_not_called()
+        tm.metrics.set_token_valid_until.assert_called_once_with(valid_to)
+
+    def test_unknown_validity_sets_gauge_to_no_data_and_stays_quiet(self, tm):
+        tm.ksef.get_token_valid_until.return_value = None
+
+        tm._check_token_expiry(now=self.T0)
+
+        tm.metrics.set_token_valid_until.assert_called_once_with(None)
+        tm.notifier.send_notification.assert_not_called()
+        tm.notifier.send_error_notification.assert_not_called()
+
+    def test_exception_from_client_is_swallowed(self, tm):
+        tm.ksef.get_token_valid_until.side_effect = RuntimeError(f"boom {_TOKEN}")
+
+        tm._check_token_expiry(now=self.T0)                                   # must not raise
+
+        tm.metrics.set_token_valid_until.assert_called_once_with(None)
+        tm.notifier.send_notification.assert_not_called()
+        tm.notifier.send_error_notification.assert_not_called()
+
+    def test_exception_text_with_token_is_not_logged(self, tm, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        tm.ksef.get_token_valid_until.side_effect = RuntimeError(f"boom {_TOKEN}")
+
+        tm._check_token_expiry(now=self.T0)
+
+        assert _TOKEN not in caplog.text and _TOKEN_REF not in caplog.text
+
+    def test_works_without_prometheus(self, mock_config):
+        ksef = MagicMock()
+        ksef.environment = "test"
+        ksef.nip = "1234567890"
+        ksef.get_token_valid_until.return_value = self.T0 + timedelta(days=10)
+        nm = MagicMock()
+        m = InvoiceMonitor(mock_config, ksef, nm)           # no prometheus_metrics
+
+        m._check_token_expiry(now=self.T0)
+
+        assert nm.send_notification.call_count == 1
+
+    def test_now_defaults_to_current_time(self, tm):
+        """`now` is optional; valid_to far in the future -> no warning, no crash."""
+        tm.ksef.get_token_valid_until.return_value = datetime.now(timezone.utc) + timedelta(days=300)
+
+        tm._check_token_expiry()
+
+        tm.notifier.send_notification.assert_not_called()
+        tm.metrics.set_token_valid_until.assert_called_once()
+
+    # -- wiring into _check_and_drain -------------------------------------------------------
+
+    @staticmethod
+    def _quiet_drain(monitor):
+        monitor.lazy_artifacts = False
+        monitor.fetch_upo = False
+        monitor.retry_failed_notifications = MagicMock()
+
+    def test_check_and_drain_runs_token_check(self, monitor):
+        self._quiet_drain(monitor)
+        monitor.check_for_new_invoices = MagicMock()
+        monitor._check_token_expiry = MagicMock()
+
+        monitor._check_and_drain()
+
+        monitor._check_token_expiry.assert_called_once_with()
+
+    def test_check_and_drain_runs_token_check_when_query_fails_and_still_raises(self, monitor):
+        from app.ksef_client import KSeFQueryError
+
+        self._quiet_drain(monitor)
+        monitor.check_for_new_invoices = MagicMock(side_effect=KSeFQueryError("auth failed"))
+        monitor._check_token_expiry = MagicMock()
+
+        with pytest.raises(KSeFQueryError):
+            monitor._check_and_drain()
+
+        monitor._check_token_expiry.assert_called_once_with()
+
+    def test_check_and_drain_survives_token_check_failure(self, monitor):
+        """Even an unexpected error inside the check must not break the invoice cycle."""
+        self._quiet_drain(monitor)
+        monitor.check_for_new_invoices = MagicMock()
+        monitor.ksef.get_token_valid_until.side_effect = RuntimeError("boom")
+
+        monitor._check_and_drain()                                           # must not raise
+
+        monitor.notifier.send_error_notification.assert_not_called()

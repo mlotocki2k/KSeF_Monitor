@@ -786,8 +786,7 @@ class TestKSeFClientSpecContract:
     def _router(cert_b64, calls):
         status_body = {
             "startDate": "2026-01-01T10:00:00Z",
-            "authenticationMethod": "Token",
-            "authenticationMethodInfo": {"category": "Token", "code": "token", "displayName": "Token KSeF"},
+            "authenticationMethodInfo": {"category": {"code": "Token", "rawCode": "Token", "displayName": "Token"}, "code": "token", "displayName": "Token KSeF"},
             "status": {"code": 200, "description": "Uwierzytelnianie zakończone sukcesem"},
         }
         redeem_body = {"accessToken": {"token": "ACCESS", "validUntil": "2099-01-01T00:00:00Z"},
@@ -805,7 +804,7 @@ class TestKSeFClientSpecContract:
                 return _http(200, keys)
             if (method, path) == ("POST", "/auth/ksef-token"):
                 return _http(202, AUTH_INIT)
-            if (method, path) == ("GET", f"/auth/{REF36}"):
+            if (method, path) == ("GET", f"/auth/rev2/{REF36}"):
                 return _http(200, status_body)
             if (method, path) == ("POST", "/auth/token/redeem"):
                 return _http(200, redeem_body)
@@ -818,7 +817,7 @@ class TestKSeFClientSpecContract:
         _, bodies = self._router(cert_b64, [])
         assert_matches("AuthenticationChallengeResponse", CHALLENGE_RESP)
         assert_matches("AuthenticationInitResponse", AUTH_INIT)
-        assert_matches("AuthenticationOperationStatusResponse", bodies["status"])
+        assert_matches("AuthenticationOperationStatusResponseRev2", bodies["status"])
         assert_matches("AuthenticationTokensResponse", bodies["redeem"])
         for k in bodies["keys"]:
             assert_matches("PublicKeyCertificate", k)
@@ -848,7 +847,7 @@ class TestKSeFClientSpecContract:
         )
         assert plain.decode() == f"test-token-123|{CHALLENGE_RESP['timestampMs']}"
         # spec: status/redeem are called with the temporary authenticationToken as Bearer
-        status_call = next(kw for m, u, kw in calls if u.endswith(f"/auth/{REF36}"))
+        status_call = next(kw for m, u, kw in calls if u.endswith(f"/auth/rev2/{REF36}"))
         assert status_call["headers"]["Authorization"] == f"Bearer {TOKEN_INFO['token']}"
 
     def test_mf_like_cert_roundtrips_der_and_client_encryption_path(self, client):
@@ -906,13 +905,14 @@ class TestKSeFClientSpecContract:
 
     def test_get_current_sessions_reads_spec_items_key(self, client):
         client.access_token = "ACCESS"
-        item = {"startDate": "2026-01-01T10:00:00Z", "authenticationMethod": "Token",
-                "authenticationMethodInfo": {"category": "Token", "code": "token", "displayName": "Token KSeF"},
+        item = {"startDate": "2026-01-01T10:00:00Z",
+                "authenticationMethodInfo": {"category": {"code": "Token", "rawCode": "Token", "displayName": "Token"}, "code": "token", "displayName": "Token KSeF"},
                 "status": {"code": 200, "description": "ok"}, "referenceNumber": REF36, "isCurrent": True}
         body = {"items": [item]}
-        assert_matches("AuthenticationListResponse", body)
+        assert_matches("AuthenticationListResponseRev2", body)
         client.session.request = MagicMock(return_value=_http(200, body))
         assert client.get_current_sessions() == [item]
+        assert client.session.request.call_args.args[1].endswith("/v2/auth/sessions/rev2")
 
     def test_list_sessions_date_filters_use_spec_parameter_names(self, client):
         with patch.object(client, "_make_authenticated_request",
@@ -924,3 +924,520 @@ class TestKSeFClientSpecContract:
         assert params["dateCreatedFrom"] == "2026-01-01T00:00:00Z"
         assert params["dateCreatedTo"] == "2026-01-02T00:00:00Z"
         assert "dateFrom" not in params and "dateTo" not in params
+
+
+# ── KSeF tokens 2027 + auth rev2 (plan 2026-12-04, Tasks 1-2) ─────────────────────────────
+
+# Shaped like a real KSeF token: <reference number>|nip-<NIP>|<64 hex>.
+# The reference number is the public MF spec example.
+TOKEN_REF = "20251010-EC-1DCE3E3000-12ECB5B36E-45"
+TOKEN = f"{TOKEN_REF}|nip-5265877635|" + "ab12" * 16
+TOKEN_REF_RE = r"^\d{8}-[A-Z]{2}-[0-9A-F]{10}-[0-9A-F]{10}-[0-9A-F]{2}$"
+
+CATEGORY_TOKEN = {"code": "Token", "rawCode": "Token", "displayName": "Token"}
+EXPIRED_DESC = "Uwierzytelnianie zakończone niepowodzeniem z powodu błędnego tokenu"
+EXPIRED_DETAIL = "Token poza okresem ważności"
+
+
+def _auth_status_body(code, description, details=None):
+    """AuthenticationOperationStatusResponseRev2 (spec/openapi.json, PROD 2.10.1)."""
+    status = {"code": code, "description": description}
+    if details is not None:
+        status["details"] = details
+    body = {
+        "startDate": "2026-12-04T10:00:00Z",
+        "authenticationMethodInfo": {"category": dict(CATEGORY_TOKEN), "code": "token",
+                                     "displayName": "Token KSeF"},
+        "status": status,
+    }
+    assert_matches("AuthenticationOperationStatusResponseRev2", body)
+    return body
+
+
+def _token_status_body(valid_to):
+    """TokenStatusResponseRev2 (spec/openapi-test.json, TEST 2.11.0)."""
+    ident_type = {"code": "Nip", "rawCode": "Nip", "displayName": "NIP"}
+    body = {
+        "referenceNumber": TOKEN_REF,
+        "authorIdentifier": {"type": dict(ident_type), "value": "5265877635"},
+        "contextIdentifier": {"type": dict(ident_type), "value": "5265877635"},
+        "description": "Monitor KSeF token",
+        "requestedPermissions": [{"code": "InvoiceRead", "rawCode": "InvoiceRead",
+                                  "displayName": "Przeglądanie faktur"}],
+        "dateCreated": "2026-12-01T10:00:00+00:00",
+        "validFrom": "2026-12-01T10:00:00+00:00",
+        "validTo": valid_to,
+        "status": {"code": "Active", "rawCode": "Active", "displayName": "Token aktywny"},
+    }
+    assert_matches("TokenStatusResponseRev2", body, spec="openapi-test.json")
+    return body
+
+
+class TestAuthStatusRev2:
+    """Task 1: auth status via /auth/rev2/{ref}, readable login errors, sessions rev2."""
+
+    URL = f"https://api-test.ksef.mf.gov.pl/v2/auth/rev2/{REF36}"
+
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self):
+        with patch("app.ksef_client.time.sleep"):
+            yield
+
+    @pytest.fixture
+    def tclient(self, client):
+        client.token = TOKEN
+        client.auth_method = "token"
+        client.on_auth_failure = MagicMock()
+        return client
+
+    def _wait(self, client, *responses):
+        with patch.object(client, "_request_with_retry", side_effect=list(responses)) as req:
+            ok = client._wait_for_auth_status(REF36, "AUTHTOK")
+        return ok, req
+
+    # -- describe_auth_status ---------------------------------------------------------------
+
+    def test_describe_auth_status_known_code_has_code_description_details_hint(self):
+        from app.ksef_client import describe_auth_status
+
+        msg = describe_auth_status(450, EXPIRED_DESC, [EXPIRED_DETAIL, "drugi szczegół"])
+        assert msg.startswith("KSeF authentication failed (450: ")
+        assert EXPIRED_DESC in msg and EXPIRED_DETAIL in msg and "drugi szczegół" in msg
+        assert "—" in msg and "new KSeF token" in msg
+
+    def test_describe_auth_status_unknown_code_has_no_hint(self):
+        from app.ksef_client import describe_auth_status
+
+        msg = describe_auth_status(499, "Nowy nieznany błąd", None)
+        assert msg.startswith("KSeF authentication failed (499: ")
+        assert "Nowy nieznany błąd" in msg
+        assert "—" not in msg
+
+    @pytest.mark.parametrize("details", [None, [], [""]])
+    def test_describe_auth_status_tolerates_missing_details(self, details):
+        from app.ksef_client import describe_auth_status
+
+        msg = describe_auth_status(450, EXPIRED_DESC, details)
+        assert "450" in msg and EXPIRED_DESC in msg
+
+    # -- endpoint ---------------------------------------------------------------------------
+
+    def test_last_auth_error_starts_as_none(self, client):
+        assert client.last_auth_error is None
+
+    def test_status_poll_uses_rev2_endpoint(self, tclient):
+        body = _auth_status_body(200, "Uwierzytelnianie zakończone sukcesem")
+        assert body["authenticationMethodInfo"]["category"] == CATEGORY_TOKEN  # object, not string
+        tclient.last_auth_error = "stale error from an earlier attempt"
+
+        ok, req = self._wait(tclient, _http(200, body))
+
+        assert ok is True
+        assert req.call_count == 1
+        assert req.call_args.args[0] == "GET"
+        assert req.call_args.args[1] == self.URL
+        assert req.call_args.kwargs["headers"]["Authorization"] == "Bearer AUTHTOK"
+        assert tclient.last_auth_error is None
+        tclient.on_auth_failure.assert_not_called()
+
+    def test_status_poll_keeps_polling_rev2_while_in_progress(self, tclient):
+        pending = _auth_status_body(100, "Uwierzytelnianie w toku")
+        done = _auth_status_body(200, "Uwierzytelnianie zakończone sukcesem")
+
+        ok, req = self._wait(tclient, _http(200, pending), _http(200, done))
+
+        assert ok is True and req.call_count == 2
+        assert all(c.args[1] == self.URL for c in req.call_args_list)
+
+    def test_status_100_then_450_fails_with_description(self, tclient):
+        pending = _auth_status_body(100, "Uwierzytelnianie w toku")
+        failed = _auth_status_body(450, EXPIRED_DESC, [EXPIRED_DETAIL])
+
+        ok, req = self._wait(tclient, _http(200, pending), _http(200, failed))
+
+        assert ok is False and req.call_count == 2
+        assert "450" in tclient.last_auth_error
+
+    # -- readable errors --------------------------------------------------------------------
+
+    def test_status_450_expired_token_is_described(self, tclient):
+        body = _auth_status_body(450, EXPIRED_DESC, [EXPIRED_DETAIL])
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        err = tclient.last_auth_error
+        assert "450" in err
+        assert EXPIRED_DETAIL in err                      # Polish text from MF, intact
+        assert "new KSeF token" in err                    # hint
+        assert TOKEN not in err and TOKEN_REF not in err
+        tclient.on_auth_failure.assert_called_once_with(450)
+
+    def test_status_460_certificate_hint(self, tclient):
+        body = _auth_status_body(
+            460, "Uwierzytelnianie zakończone niepowodzeniem z powodu błędu certyfikatu",
+            ["Certyfikat odwołany"])
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        err = tclient.last_auth_error
+        assert "460" in err and "Certyfikat odwołany" in err
+        assert "certificate" in err.lower()
+        assert "new KSeF token" not in err                # hint is specific to 450
+        tclient.on_auth_failure.assert_called_once_with(460)
+
+    def test_status_415_permissions_hint(self, tclient):
+        body = _auth_status_body(415, "Uwierzytelnianie zakończone niepowodzeniem",
+                                 ["Brak przypisanych uprawnień"])
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        err = tclient.last_auth_error
+        assert "415" in err and "Brak przypisanych uprawnień" in err
+        assert "permission" in err.lower()
+        tclient.on_auth_failure.assert_called_once_with(415)
+
+    @pytest.mark.parametrize("code", [425, 470, 480])
+    def test_status_other_known_codes_report_code_and_description(self, tclient, code):
+        body = _auth_status_body(code, "Opis statusu testowego", ["Szczegół testowy"])
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        assert str(code) in tclient.last_auth_error
+        assert "Opis statusu testowego" in tclient.last_auth_error
+        tclient.on_auth_failure.assert_called_once_with(code)
+
+    def test_status_480_blocked_points_to_ministry_contact(self, tclient):
+        body = _auth_status_body(480, "Uwierzytelnienie zablokowane",
+                                 ["Podejrzenie incydentu bezpieczeństwa."])
+
+        self._wait(tclient, _http(200, body))
+
+        low = tclient.last_auth_error.lower()
+        assert "contact" in low or "ministry" in low
+
+    def test_status_unknown_code_uses_description(self, tclient):
+        body = _auth_status_body(499, "Zupełnie nowy kod błędu KSeF")
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        assert "499" in tclient.last_auth_error
+        assert "Zupełnie nowy kod błędu KSeF" in tclient.last_auth_error
+        assert "—" not in tclient.last_auth_error          # no hint for an unknown code
+        tclient.on_auth_failure.assert_called_once_with(499)
+
+    # -- sanitising external text -----------------------------------------------------------
+
+    def test_status_details_sanitized(self, tclient, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        details = [
+            "linia1\nlinia2\x1b[31mczerwony\x00koniec",
+            f"echo of the secret {TOKEN}",
+            f"echo of the reference {TOKEN_REF}",
+            "X" * 2000,
+        ]
+        body = _auth_status_body(450, EXPIRED_DESC + "\r\n\x07", details)
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        err = tclient.last_auth_error
+        assert "450" in err
+        assert all(ch.isprintable() for ch in err), "control characters must be replaced"
+        assert TOKEN not in err and TOKEN_REF not in err
+        assert len(err) <= 600
+        assert TOKEN not in caplog.text and TOKEN_REF not in caplog.text
+        assert all(ch.isprintable() or ch == "\n" for ch in caplog.text.replace("\r", ""))
+        tclient.on_auth_failure.assert_called_once_with(450)
+
+    def test_status_unexpected_shape_does_not_raise_or_leak(self, tclient):
+        """details of the wrong type (not a list of strings) must not crash the login path."""
+        body = _auth_status_body(450, EXPIRED_DESC, [EXPIRED_DETAIL])
+        body["status"]["details"] = {"unexpected": TOKEN}
+
+        ok, _ = self._wait(tclient, _http(200, body))
+
+        assert ok is False
+        assert TOKEN not in (tclient.last_auth_error or "")
+
+    # -- on_auth_failure accounting ---------------------------------------------------------
+
+    def test_auth_failure_counted_once(self, tclient):
+        """401 on a request -> refresh impossible -> re-login ends in 450:
+        exactly one on_auth_failure, carrying the KSeF code (not an extra 401)."""
+        tclient.access_token = "ACCESS"
+        tclient.refresh_token = None
+        failed = _auth_status_body(450, EXPIRED_DESC, [EXPIRED_DETAIL])
+
+        def route(method, url, **kwargs):
+            if "/auth/rev2/" in url:
+                return _http(200, failed)
+            return _http(401, {})
+
+        with patch.object(tclient, "_get_challenge", return_value=CHALLENGE_RESP), \
+             patch.object(tclient, "_fetch_public_key"), \
+             patch.object(tclient, "_authenticate_with_token", return_value=AUTH_INIT), \
+             patch.object(tclient, "_request_with_retry", side_effect=route):
+            tclient._ksef_public_key = object()
+            resp = tclient._make_authenticated_request(
+                "GET", f"{tclient.base_url}/v2/invoices/query/metadata", on_failure=None)
+
+        assert resp is None
+        tclient.on_auth_failure.assert_called_once_with(450)
+        assert "450" in tclient.last_auth_error
+
+    def test_401_is_still_reported_when_authenticate_did_not_report(self, tclient):
+        """If authenticate() fails silently (no code reported), the 401 fallback stays."""
+        tclient.refresh_access_token = MagicMock(return_value=False)
+        tclient.authenticate = MagicMock(return_value=False)
+        resp = MagicMock(status_code=401)
+        resp.headers = {"Content-Type": "application/json"}
+        resp.json.return_value = {}
+
+        assert tclient._handle_401_refresh(resp) is False
+        tclient.on_auth_failure.assert_called_once_with(401)
+
+    def test_certificate_flow_reports_ksef_status_code_once(self, tclient):
+        tclient.auth_method = "certificate"
+        failed = _auth_status_body(
+            460, "Uwierzytelnianie zakończone niepowodzeniem z powodu błędu certyfikatu",
+            ["Niepoprawny certyfikat"])
+
+        with patch.object(tclient, "_get_challenge", return_value=CHALLENGE_RESP), \
+             patch.object(tclient, "_authenticate_with_xades", return_value=AUTH_INIT), \
+             patch.object(tclient, "_request_with_retry", return_value=_http(200, failed)):
+            assert tclient.authenticate() is False
+
+        tclient.on_auth_failure.assert_called_once_with(460)
+        assert "460" in tclient.last_auth_error and "Niepoprawny certyfikat" in tclient.last_auth_error
+
+    def test_authenticate_success_clears_last_auth_error(self, tclient):
+        tclient.last_auth_error = "KSeF authentication failed (450: old)"
+        ok_body = _auth_status_body(200, "Uwierzytelnianie zakończone sukcesem")
+
+        with patch.object(tclient, "_get_challenge", return_value=CHALLENGE_RESP), \
+             patch.object(tclient, "_fetch_public_key"), \
+             patch.object(tclient, "_authenticate_with_token", return_value=AUTH_INIT), \
+             patch.object(tclient, "_redeem_token", return_value=True), \
+             patch.object(tclient, "_request_with_retry", return_value=_http(200, ok_body)):
+            tclient._ksef_public_key = object()
+            assert tclient.authenticate() is True
+
+        assert tclient.last_auth_error is None
+        tclient.on_auth_failure.assert_not_called()
+
+    def test_query_error_carries_auth_reason(self, tclient):
+        from app.ksef_client import KSeFQueryError
+
+        failed = _auth_status_body(450, EXPIRED_DESC, [EXPIRED_DETAIL])
+        tclient.access_token = None
+
+        with patch.object(tclient, "_get_challenge", return_value=CHALLENGE_RESP), \
+             patch.object(tclient, "_fetch_public_key"), \
+             patch.object(tclient, "_authenticate_with_token", return_value=AUTH_INIT), \
+             patch.object(tclient, "_request_with_retry", return_value=_http(200, failed)):
+            tclient._ksef_public_key = object()
+            with pytest.raises(KSeFQueryError) as exc:
+                tclient.get_invoices_metadata(
+                    datetime(2026, 12, 1, tzinfo=timezone.utc),
+                    datetime(2026, 12, 2, tzinfo=timezone.utc), "Subject1")
+
+        assert EXPIRED_DETAIL in str(exc.value)
+        assert "450" in str(exc.value)
+        assert TOKEN not in str(exc.value) and TOKEN_REF not in str(exc.value)
+
+    # -- sessions rev2 ----------------------------------------------------------------------
+
+    def test_current_sessions_use_rev2_items(self, client):
+        client.access_token = "ACCESS"
+        item = {
+            "startDate": "2026-12-04T10:00:00Z",
+            "authenticationMethodInfo": {"category": dict(CATEGORY_TOKEN), "code": "token",
+                                         "displayName": "Token KSeF"},
+            "status": {"code": 200, "description": "Uwierzytelnianie zakończone sukcesem"},
+            "referenceNumber": REF36,
+            "isCurrent": True,
+        }
+        body = {"items": [item]}
+        assert_matches("AuthenticationListResponseRev2", body)
+        client.session.request = MagicMock(return_value=_http(200, body))
+
+        assert client.get_current_sessions() == [item]
+
+        method, url = client.session.request.call_args.args[:2]
+        assert (method, url) == ("GET", "https://api-test.ksef.mf.gov.pl/v2/auth/sessions/rev2")
+        assert client.session.request.call_args.kwargs["headers"]["Authorization"] == "Bearer ACCESS"
+
+
+class TestTokenValidity:
+    """Task 2: get_token_valid_until() — read validTo of the configured KSeF token."""
+
+    URL = f"https://api-test.ksef.mf.gov.pl/v2/tokens/rev2/{TOKEN_REF}"
+
+    @pytest.fixture
+    def tclient(self, client):
+        client.token = TOKEN
+        client.auth_method = "token"
+        client.access_token = "ACCESS"
+        client.refresh_token = "REFRESH"
+        client.authenticate = MagicMock(return_value=True)
+        client.refresh_access_token = MagicMock(return_value=True)
+        return client
+
+    @staticmethod
+    def _assert_no_relogin(c):
+        c.authenticate.assert_not_called()
+        c.refresh_access_token.assert_not_called()
+
+    def test_token_reference_fixture_matches_documented_format(self):
+        import re
+        assert re.fullmatch(TOKEN_REF_RE, TOKEN.split("|")[0])
+
+    def test_valid_until_from_rev2_status(self, tclient):
+        body = _token_status_body("2027-11-30T23:00:00+00:00")
+
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, body)) as req:
+            result = tclient.get_token_valid_until()
+
+        assert result == datetime(2027, 11, 30, 23, 0, tzinfo=timezone.utc)
+        assert req.call_count == 1                         # one direct request, no login dance
+        assert req.call_args.args[:2] == ("GET", self.URL)
+        assert req.call_args.kwargs["headers"]["Authorization"] == "Bearer ACCESS"
+        assert req.call_args.kwargs["timeout"] == 10
+        self._assert_no_relogin(tclient)
+
+    def test_valid_until_seven_digit_fraction(self, tclient):
+        """KSeF TEST returns 7 fractional digits + offset (Review Focus 1)."""
+        body = _token_status_body("2027-02-05T11:30:53.2815669+00:00")
+
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, body)):
+            result = tclient.get_token_valid_until()
+
+        assert result is not None
+        assert result.tzinfo is not None
+        assert result.replace(microsecond=0) == datetime(2027, 2, 5, 11, 30, 53, tzinfo=timezone.utc)
+        assert result.microsecond // 1000 == 281
+
+    def test_valid_until_zulu_suffix(self, tclient):
+        body = _token_status_body("2027-11-30T23:00:00Z")
+
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, body)):
+            assert tclient.get_token_valid_until() == datetime(2027, 11, 30, 23, 0, tzinfo=timezone.utc)
+
+    def test_valid_until_non_utc_offset_is_converted_to_utc(self, tclient):
+        from datetime import timedelta
+
+        body = _token_status_body("2027-11-30T23:00:00+01:00")
+
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, body)):
+            result = tclient.get_token_valid_until()
+
+        assert result == datetime(2027, 11, 30, 22, 0, tzinfo=timezone.utc)
+        assert result.utcoffset() == timedelta(0)
+
+    def test_valid_until_no_access_token_no_request(self, tclient):
+        tclient.access_token = None
+
+        with patch.object(tclient, "_request_with_retry") as req:
+            assert tclient.get_token_valid_until() is None
+
+        req.assert_not_called()
+        self._assert_no_relogin(tclient)
+
+    def test_valid_until_certificate_auth_returns_none_without_request(self, tclient):
+        tclient.auth_method = "certificate"
+
+        with patch.object(tclient, "_request_with_retry") as req:
+            assert tclient.get_token_valid_until() is None
+
+        req.assert_not_called()
+        self._assert_no_relogin(tclient)
+
+    @pytest.mark.parametrize("bad_token", [
+        "abc",                                              # not a KSeF token at all
+        "x|y|z",                                            # separators but wrong first segment
+        TOKEN_REF,                                          # reference only, no '|' part
+        "20251010-ec-1dce3e3000-12ecb5b36e-45|nip-5265877635|" + "ab12" * 16,   # lowercase
+        "20251010-EC-1DCE3E3000-12ECB5B36E-4|nip-5265877635|" + "ab12" * 16,    # short last group
+        "2025101-EC-1DCE3E3000-12ECB5B36E-45|nip-5265877635|" + "ab12" * 16,    # short date
+        "../../x|nip-5265877635|" + "ab12" * 16,            # path traversal attempt in the URL
+        "",
+        None,
+    ])
+    def test_valid_until_malformed_token_no_request(self, tclient, bad_token):
+        """Review Focus 2: a first segment of another shape never reaches the URL."""
+        tclient.token = bad_token
+
+        with patch.object(tclient, "_request_with_retry") as req:
+            assert tclient.get_token_valid_until() is None
+
+        req.assert_not_called()
+        self._assert_no_relogin(tclient)
+
+    @pytest.mark.parametrize("status", [401, 403, 404, 429, 500])
+    def test_valid_until_http_error_returns_none_without_relogin(self, tclient, status):
+        with patch.object(tclient, "_request_with_retry", return_value=_http(status, {})) as req:
+            assert tclient.get_token_valid_until() is None
+
+        assert req.call_count == 1
+        self._assert_no_relogin(tclient)
+
+    def test_valid_until_404_returns_none(self, tclient):
+        with patch.object(tclient, "_request_with_retry", return_value=_http(404)):
+            assert tclient.get_token_valid_until() is None
+
+    def test_valid_until_network_error_returns_none(self, tclient):
+        import requests
+
+        with patch.object(tclient, "_request_with_retry",
+                          side_effect=requests.ConnectionError("connection refused")):
+            assert tclient.get_token_valid_until() is None
+        with patch.object(tclient, "_request_with_retry", side_effect=requests.Timeout("slow")):
+            assert tclient.get_token_valid_until() is None
+        self._assert_no_relogin(tclient)
+
+    @pytest.mark.parametrize("response", [
+        _http(200, content=b"<html>not json</html>"),
+        _http(200, []),                                     # JSON, but not an object
+        _http(200, {}),                                     # validTo missing
+        _http(200, {"validTo": None}),
+        _http(200, {"validTo": 1796079600}),                # number instead of string
+        _http(200, {"validTo": "not-a-date"}),
+        _http(200, {"validTo": "2027-11-30T23:00:00"}),     # no offset -> rejected (aware required)
+        _http(200, {"validTo": ""}),
+    ])
+    def test_valid_until_malformed_response_returns_none(self, tclient, response):
+        with patch.object(tclient, "_request_with_retry", return_value=response):
+            assert tclient.get_token_valid_until() is None
+
+    def test_valid_until_unexpected_exception_is_swallowed(self, tclient):
+        with patch.object(tclient, "_request_with_retry", side_effect=RuntimeError("boom")):
+            assert tclient.get_token_valid_until() is None
+
+    def test_valid_until_does_not_log_token_reference(self, tclient, caplog):
+        import logging
+        import requests
+
+        caplog.set_level(logging.DEBUG)
+        body = _token_status_body("2027-11-30T23:00:00+00:00")
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, body)):
+            assert tclient.get_token_valid_until() is not None
+        with patch.object(tclient, "_request_with_retry", return_value=_http(404)):
+            assert tclient.get_token_valid_until() is None
+        # transport errors carry the request URL (which holds the reference number)
+        err = requests.ConnectionError(f"HTTPSConnectionPool: Max retries exceeded with url: "
+                                       f"/v2/tokens/rev2/{TOKEN_REF}")
+        with patch.object(tclient, "_request_with_retry", side_effect=err):
+            assert tclient.get_token_valid_until() is None
+        with patch.object(tclient, "_request_with_retry", return_value=_http(200, {"validTo": "x"})):
+            assert tclient.get_token_valid_until() is None
+
+        assert TOKEN_REF not in caplog.text
+        assert TOKEN not in caplog.text
+        assert "ab12" * 16 not in caplog.text

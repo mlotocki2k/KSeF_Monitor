@@ -644,7 +644,8 @@ Eksport metryk dla systemów monitorowania (Prometheus, Grafana, etc.)
 | `ksef_last_check_timestamp` | Gauge | Unix timestamp ostatniego sprawdzenia API KSeF (seconds since epoch) |
 | `ksef_new_invoices_total{subject_type}` | Counter | Łączna liczba nowych faktur per `subject_type` (`Subject1`, `Subject2`) |
 | `ksef_monitor_up` | Gauge | Status monitora: `1` = running, `0` = stopped |
-| `ksef_auth_failures_total{status_code}` | Counter | Błędy autentykacji KSeF API |
+| `ksef_auth_failures_total{status_code}` | Counter | Nieudane logowania do KSeF — kod statusu KSeF (np. `450` token, `460` certyfikat), `401` gdy kodu brak, `0` przy wyjątku |
+| `ksef_token_valid_until_timestamp_seconds` | Gauge | Data wygaśnięcia tokena KSeF (unix time, odczyt raz na dobę przy logowaniu tokenem); `NaN` gdy nieznana |
 | `ksef_api_requests_total{endpoint,status_code}` | Counter | Łączna liczba żądań do KSeF API (v0.4); identyfikatory w ścieżce (numery KSeF, referencje) zastąpione `{id}` — od 0.6.5 |
 | `ksef_api_response_time_seconds{endpoint}` | Histogram | Czas odpowiedzi KSeF API (v0.4) |
 | `ksef_api_rate_limit_waits_total` | Counter | Liczba oczekiwań rate limitera (v0.4) |

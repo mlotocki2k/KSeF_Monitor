@@ -1528,8 +1528,67 @@ class InvoiceMonitor:
                 self.process_pending_upo()
             except Exception as e:
                 logger.error("UPO: pobieranie nie powiodło się: %s", e, exc_info=True)
+        try:
+            self._check_token_expiry()
+        except Exception as e:  # never break the cycle over the expiry warning
+            logger.warning("KSeF token expiry check failed (%s)", type(e).__name__)
         if query_error is not None:
             raise query_error
+
+    TOKEN_EXPIRY_CHECK_SECONDS = 86400
+    TOKEN_EXPIRY_WARN_DAYS = (14, 3)
+
+    def _check_token_expiry(self, now: Optional[datetime] = None) -> None:
+        """At most once per 24 h: read the KSeF token expiry, update the gauge and warn
+        14 and 3 days before it (one notification per threshold per validTo, per process).
+
+        Best effort: unknown validity (certificate login, 404 before rev2 on DEMO/PROD,
+        errors) only clears the gauge; nothing here raises or sends an error notification.
+        """
+        try:
+            checked_at = getattr(self, "_token_expiry_checked_at", None)
+            mono = time.monotonic()
+            if checked_at is not None and mono - checked_at < self.TOKEN_EXPIRY_CHECK_SECONDS:
+                return
+            self._token_expiry_checked_at = mono
+
+            try:
+                valid_until = self.ksef.get_token_valid_until()
+            except Exception as e:
+                logger.warning("KSeF token validity check failed (%s)", type(e).__name__)
+                valid_until = None
+            if self.metrics:
+                self.metrics.set_token_valid_until(valid_until)
+            if valid_until is None:
+                return
+
+            now = now or datetime.now(timezone.utc)
+            if valid_until <= now:
+                return  # already expired: login fails with a readable 450 error instead
+            days_left = (valid_until - now).days
+            due = [d for d in self.TOKEN_EXPIRY_WARN_DAYS if days_left <= d]
+            if not due:
+                return
+            threshold = min(due)
+            warned = getattr(self, "_token_expiry_warned", None)
+            if warned is None:
+                warned = self._token_expiry_warned = set()
+            key = valid_until.isoformat()
+            if (key, threshold) in warned:
+                return
+            warned.update((key, d) for d in due)  # a later, wider threshold is not sent afterwards
+
+            self.notifier.send_notification(
+                title="KSeF token expires soon",
+                message=(f"KSeF token expires on {valid_until:%Y-%m-%d %H:%M} UTC "
+                         f"({days_left} days left). Generate a new token in the KSeF application "
+                         f"(validity up to 365 days) and update ksef.token."),
+                priority=1 if threshold == min(self.TOKEN_EXPIRY_WARN_DAYS) else 0,
+            )
+            logger.warning("KSeF token expires on %s UTC (%d days left)",
+                           f"{valid_until:%Y-%m-%d %H:%M}", days_left)
+        except Exception as e:
+            logger.warning("KSeF token expiry check failed (%s)", type(e).__name__)
 
     def run(self):
         """
