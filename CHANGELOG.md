@@ -2,7 +2,25 @@
 
 All notable changes to KSeF Monitor are documented here.
 
-## [Unreleased]
+## [0.6.6] — 2026-12-07
+
+**First release of the 0.6 line on `main`** (production was on 0.5.6): it contains 0.6.0 – 0.6.5
+below plus the changes in this section.
+
+### Upgrade notes (from 0.5.6)
+
+- Back up `data/` (SQLite `invoices.db`) before the upgrade; alembic migrations (phases 1-8) run
+  on start.
+- `monitoring.date_type` default is now `PermanentStorage` (0.6.5): a config without the key
+  switches on upgrade; the first cycle may see known invoices again (deduplicated).
+- Deployment from `main` now goes through `.gitea/workflows/ci.yml` (`docker-synology.yml`),
+  with the compose file `deploy/synology/compose.yaml` (ports `8888` UI/API and `8999` metrics,
+  `./config.json` read-only and `./data` mounted, capabilities limited to
+  CHOWN/DAC_READ_SEARCH/FOWNER/SETUID/SETGID, `no-new-privileges`). Compare it with the compose
+  running in production before the first deploy.
+- Python 3.11+ outside Docker (3.10 dropped); the image is unchanged at 3.11.
+- With token login, generate KSeF tokens with the longest validity (up to 365 days from
+  01.01.2027); the monitor warns 14 and 3 days before expiry (see `docs/KSEF_TOKEN.md`).
 
 ### Changed
 
@@ -43,6 +61,20 @@ All notable changes to KSeF Monitor are documented here.
   `dateCreatedFrom`/`dateCreatedTo` (both unused by current flows); `POST /auth/ksef-token` sent
   `contextIdentifier.type = "nip"` instead of the enum value `"Nip"` (KSeF accepted it; the
   corrected value was verified with a live login on KSeF TEST).
+
+### Maintenance
+
+- **CI install steps hardened** (`check-requirements-updates.yml`, both jobs in `tests.yml`;
+  branch `fix/ci-check-requirements-hardening`, commit `1ccc644`, merged straight to `main`, now part of this release).
+  Two nightly dependency checks failed for infrastructure reasons: run 2265 (21.10) lost
+  `bin/pip` because both matrix jobs ran `pip install --upgrade pip` at the same time in the
+  runner tool cache shared between act_runners, and run 2269 (22.10) stopped on a Launchpad
+  PPA `503` during `apt-get update`. The pip self-upgrade is gone (the tool cache already
+  ships pip 26.2.x), and a failed `apt-get update` is now a warning — `apt-get install`
+  still fails the job when packages are unavailable.
+- `max-parallel: 1` added to the check-requirements matrix. It takes effect only on
+  Gitea ≥ 28 (go-gitea/gitea#36357); Gitea 1.27 ignores it, so concurrent `pip install -r`
+  into the shared tool cache is still possible there.
 
 ## [0.6.5] — 2026-09-25
 
@@ -353,6 +385,41 @@ rendered in both the xhtml2pdf template and the ReportLab fallback:
 ### Tests
 - `test_multi_schema_parser.py`: FA_RR tests rewritten against the real schema;
   new `TestFA3ExtendedFields` class covering the added fields. 61 passed.
+
+## [0.5.6] — 2026-07-31
+
+### Security
+
+- **Runtime image no longer ships `pip`.** The Dockerfile removes `pip` and the `ensurepip`
+  wheel bundle after dependencies are installed. pip 26.2 vendors `msgpack 1.1.2` and
+  `setuptools 70.3.0` (`pip/_vendor/vendor.txt`), which the Trivy image scan reported as the
+  only two HIGH findings (GHSA-6v7p-g79w-8964, CVE-2025-47273) and which failed the
+  `docker-publish` workflow. The installed packages themselves were already clean
+  (`setuptools 83.0.0`). Verified locally: baseline image 2 HIGH → rebuilt image 0.
+
+  Operator note: `pip install` inside a running container is no longer possible — rebuild
+  the image instead.
+
+## [0.5.5] — 2026-07-31
+
+### Added
+
+- **`notifications.webhook.allow_private_network`** (default `false`) — opt-in that lets the
+  webhook channel reach an endpoint on a private network (RFC1918 / IPv6 ULA), e.g. a receiver
+  on the same LAN or docker bridge. Reported as issue #64: the SSRF guard previously disabled
+  the channel outright in such setups.
+
+  The switch relaxes **only** the private-range check. Loopback, link-local — including the
+  cloud metadata address `169.254.169.254`, which reports `is_private == True` in Python's
+  `ipaddress` — multicast, reserved and unspecified addresses stay blocked, redirects stay
+  disabled, and the CIRFMF PDF-generator URL keeps the strict default. Enabling it logs a
+  WARNING at startup. See `docs/SECURITY.md` § SSRF guard.
+
+### Fixed
+
+- A webhook URL rejected by the SSRF guard now logs an **error naming the reason** instead of a
+  debug-level "Webhook URL not configured" line, which made the rejection look like a missing
+  configuration.
 
 ## [0.5.3] — 2026-05-06 (post-0.5.2 hotfix bundle)
 

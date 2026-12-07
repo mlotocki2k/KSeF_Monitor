@@ -18,6 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # Matrix jobs share the runner tool cache, so run them one at a time.
+      # Honoured only by Gitea >= 28 (go-gitea/gitea#36357); 1.27 ignores it.
+      max-parallel: 1
       matrix:
         branch: [test, main]
     steps:
@@ -32,15 +35,20 @@ jobs:
           python-version: "3.12"
 
       - name: Install system dependencies
+        shell: bash
         run: |
-          sudo apt-get update
+          set -euo pipefail
+          # A dead third-party PPA (e.g. Launchpad 503) must not fail the job;
+          # the install below still fails if the packages are really unavailable.
+          if ! sudo apt-get update; then
+            echo "::warning::apt-get update failed, installing from available package indexes"
+          fi
           sudo apt-get install -y libcairo2-dev pkg-config
 
       - name: Install requirements
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Check outdated packages (direct dependencies only)
@@ -105,14 +113,79 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
         with:
           script: |
+            // Etykietowanie musi dzialac na Gitei I na GitHubie — repo jest mirrorowane
+            // i oba uruchamiaja te same workflowy. Kontrakty zmierzone na zywo:
+            //   issues.create({labels})    Gitea: nazwy -> 422 (chce int64 ID)
+            //                              GitHub: ID -> 422 (chce nazw), run 31439773758
+            //   issues.addLabels({labels}) po NAZWACH dziala na obu
+            // Dlatego create nie dostaje juz etykiet — nadajemy je osobnym addLabels.
+            //
+            // Pulapka Gitei, zmierzona probem 2026-08-11: addLabels z nazwa, ktorej
+            // w repo NIE MA, zwraca 200 i po cichu NIC nie robi — bez bledu i bez
+            // etykiety. Zielony run, zero efektu. Dlatego najpierw upewniamy sie, ze
+            // etykieta w repo istnieje. Etykieta jest dodatkiem, nie trescia zgloszenia:
+            // gdy cokolwiek tu padnie, ostrzegamy i zostawiamy issue bez etykiet,
+            // zamiast wywalic krok i nie zglosic niczego.
+            let _repoLabels = null;
+            const ensureLabels = async (names) => {
+              if (_repoLabels === null) {
+                const { data: existing } = await github.rest.issues.listLabelsForRepo({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  per_page: 100
+                });
+                _repoLabels = new Set(existing.map(l => l.name));
+              }
+              for (const name of names) {
+                if (_repoLabels.has(name)) continue;
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name,
+                  color: "ededed"
+                });
+                _repoLabels.add(name);
+              }
+            };
+            const applyLabels = async (issue_number, names) => {
+              try {
+                await ensureLabels(names);
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  labels: names
+                });
+              } catch (e) {
+                core.warning(`Nie udalo sie nadac etykiet (${names.join(", ")}) na #${issue_number}: ${e.message}. Zgloszenie zostaje bez etykiet.`);
+              }
+            };
+
             const title = "Python dependency updates available (branch: ${{ matrix.branch }})";
             const fs = require("fs");
             const body = fs.readFileSync("issue_body.md", "utf8");
 
             // Search for existing issue (open OR closed)
-            const { data: issues } = await github.rest.search.issuesAndPullRequests({
-              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue in:title "${title}"`
+            // Gitea NIE implementuje GitHub-owego /search/issues — zwraca `404 page not found`
+            // (zweryfikowane 2026-08-10 na Gitei 1.27). Ten krok padal za kazdym razem, gdy
+            // faktycznie mial co zglosic, wiec repo ma 0 issues mimo dziesiatek wykrytych zmian.
+            // Zamiast szukania listujemy issues repo i filtrujemy po tytule po stronie skryptu.
+            // .includes(), NIE rownosc: oryginalne `in:title "..."` dopasowywalo FRAGMENT, a
+            // searchTitle bywa prefiksem tytulu tworzonego issue (openapi: "... <env>" vs
+            // "... <env> environment") — rownosc nigdy by nie trafila w istniejace zgloszenie.
+            // Sortujemy lokalnie malejaco po numerze: Gitea ignoruje octokitowe sort/direction,
+            // a kod nizej zaklada, ze items[0] to najnowsze issue.
+            const { data: _found } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "all",
+              per_page: 100
             });
+            const issues = {
+              items: _found
+                .filter(i => !i.pull_request && (i.title || "").includes(title))
+                .sort((a, b) => b.number - a.number)
+            };
 
             // Parse package names from issue body table rows: "| name | current | latest |"
             const parsePkgs = (text) => {
@@ -149,13 +222,13 @@ jobs:
                   return;
                 }
                 console.log(`Issue #${issue_number} wontfix but new pkgs appeared (${novel.join(", ")}) — creating new issue.`);
-                await github.rest.issues.create({
+                const escalated = await github.rest.issues.create({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   title,
-                  body,
-                  labels: ['requirements']
+                  body
                 });
+                await applyLabels(escalated.data.number, ['requirements']);
                 return;
               }
 
@@ -178,20 +251,15 @@ jobs:
                 body
               });
               // Add 'requirements' label to trigger update-requirements workflow
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number,
-                labels: ['requirements']
-              });
+              await applyLabels(issue_number, ['requirements']);
             } else {
               const newIssue = await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                body,
-                labels: ['requirements']
+                body
               });
+              await applyLabels(newIssue.data.number, ['requirements']);
             }
 
       - name: Summary

@@ -1,7 +1,32 @@
 # TODO — KSeF Monitor (Docker)
 
-Stan na: 2026-09-25 — `main` = 0.5.6, `test` = 0.6.4 (wdrożone na TEST), `feat/ksef-api-2.8-phase-b` = 0.6.5 (niescalona).
+Stan na: 2026-12-07 — `main` = 0.5.6 (PROD), `test` = 0.6.5 + zmiany grudniowe (wdrożone na TEST), `release/0.6.6` = `test` + merge `main`, wersja 0.6.6 (gotowa do merge na `main`).
 Sekcje 0.5.x poniżej zostają jako historia; scenariusze user-testu nadal obowiązują dla merge `test` → `main`.
+
+### Release 0.6.6 → `main` (gałąź `release/0.6.6`) — zastępuje `release/0.6.5`
+
+Gałąź = `origin/test` + merge `origin/main` (konflikty jak w 0.6.5: wersje, requirements, SSRF guard na korzyść `test`;
+CHANGELOG z wpisami 0.5.5/0.5.6 z `main`; `.github/workflows` scalone — Gitea-kompatybilne listowanie issue z `main` +
+deduplikacja komentarzy i matrix 3.11/3.12 z `test`). Suite: 1213 passed. Notatki do wydania: `docs/releases/v0.6.6.md`.
+
+**Merge na `main` = automatyczny deploy PROD** (`.gitea/workflows/ci.yml` → `docker-synology.yml@v0.24.0`, obraz `:latest`,
+`docker.krzewiny.net`, compose z `deploy/synology/compose.yaml`) — pierwszy prodowy deploy tą ścieżką; od tej chwili Gitea
+nie odpala `.github/workflows` na `main` (boty spec/deps tylko na GitHubie).
+
+Kroki ręczne na NAS (user, sesja DSM/SSH — nie agent):
+- [ ] Zapisz, co dziś działa (do wycofania): `docker inspect ksef-monitor --format '{{.Config.Image}} {{.Image}}'` i kopia obecnego pliku compose (`cp <compose> <compose>.pre-0.6.6`)
+- [ ] Backup bazy (spójna kopia działającego SQLite): `docker exec ksef-monitor python3 -c "import json,sqlite3; p=json.load(open('/data/config.json')).get('database',{}).get('path','/data/invoices.db'); sqlite3.connect(p).backup(sqlite3.connect(p+'.backup-20261207')); print('backup:', p+'.backup-20261207')"` (ścieżka bazy z `config.json`, domyślnie `/data/invoices.db`; kopia obok, w `./data` na hoście). Sprawdzenie kopii: `docker exec ksef-monitor python3 -c "import json,sqlite3; p=json.load(open('/data/config.json')).get('database',{}).get('path','/data/invoices.db')+'.backup-20261207'; c=sqlite3.connect(p); print(c.execute('pragma integrity_check').fetchone()[0], c.execute('select count(*) from invoices').fetchone()[0])"` → `ok <liczba faktur>`; bez `ok` — STOP
+- [ ] Porównanie compose: `ls /volume1/docker/ksef_monitor/` (nazwa pliku compose), potem porównać z `deploy/synology/compose.yaml` z repo (porty 8888/8999, bindy `./config.json:/data/config.json:ro` i `./data:/data`, `cap_drop: ALL` + 5 `cap_add`, `no-new-privileges`). Różnica w portach lub bindach = STOP przed merge: najpierw uzgodnić `deploy/synology/compose.yaml` (osobny commit na `release/0.6.6`), bo deploy podmieni compose na hoście
+- [ ] Config PROD: `grep -n date_type /volume1/docker/ksef_monitor/config.json` — brak klucza = nowy default `PermanentStorage`
+- [ ] (Wg pamięci 25.09) user-test scenariuszy na TEST — decyzja usera 2026-12-07: pełny release
+
+Agent po potwierdzeniu powyższego:
+- [ ] Merge `release/0.6.6` → `main` (`--no-ff`), push `origin main`
+- [ ] Gitea CI na `main` success; `curl http://docker.krzewiny.net:8888/api/v1/monitor/health` → `"version":"0.6.6"`
+- [ ] Po pierwszym cyklu (≤ interwał pollingu): `curl -s http://docker.krzewiny.net:8999/metrics | grep -E '^ksef_(monitor_up|last_check_timestamp|auth_failures_total)'` — `monitor_up 1`, świeży `last_check`, brak nowych `auth_failures`; user: `docker logs --tail 200 ksef-monitor` bez błędów migracji (alembic) i z zakończonym cyklem; jedna faktura w UI
+- [ ] **Wycofanie** (gdy health/cykl/migracje zawiodą): user na NAS — `docker stop ksef-monitor`; przywrócić bazę z `*.backup-20261207` (nadpisać plik bazy kopią); przywrócić `<compose>.pre-0.6.6` z zapisanym obrazem i `docker compose up -d`; agent — `git revert -m 1 <merge>` na `main` dopiero za zgodą (kolejny push = kolejny deploy)
+- [ ] Tag `v0.6.6` na commicie merge (push na Gitea → mirror GitHub), GitHub release z `docs/releases/v0.6.6.md`
+- [ ] Zamknąć/zaktualizować issues botów (Gitea #1/#2, GitHub #35)
 
 Aplikacja Docker — uruchamiana jako kontener (`docker-compose` / `docker stack`).
 Wszystkie instrukcje CLI poniżej zakładają kontekst kontenera (`docker exec -it ksef-monitor ...`).

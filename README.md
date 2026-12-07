@@ -1,9 +1,9 @@
-# KSeF Monitor v0.6.0
+# KSeF Monitor v0.6.6
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/Docker-ready-blue?logo=docker)](https://ghcr.io/mlotocki2k/ksef_monitor)
-[![KSeF API](https://img.shields.io/badge/KSeF_API-v2.4.0-green)](https://github.com/CIRFMF/ksef-docs)
+[![KSeF API](https://img.shields.io/badge/KSeF_API-v2.10.1-green)](https://github.com/CIRFMF/ksef-api)
 [![Prometheus](https://img.shields.io/badge/Prometheus-metrics-orange?logo=prometheus)](docs/PROJECT_STRUCTURE.md)
 [![GitHub Actions](https://img.shields.io/github/actions/workflow/status/mlotocki2k/KSeF_Monitor/docker-publish.yml?branch=test&label=build)](https://github.com/mlotocki2k/KSeF_Monitor/actions)
 

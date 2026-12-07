@@ -145,6 +145,54 @@ jobs:
           REASONS: ${{ steps.cmp.outputs.reasons }}
         with:
           script: |
+            // Etykietowanie musi dzialac na Gitei I na GitHubie — repo jest mirrorowane
+            // i oba uruchamiaja te same workflowy. Kontrakty zmierzone na zywo:
+            //   issues.create({labels})    Gitea: nazwy -> 422 (chce int64 ID)
+            //                              GitHub: ID -> 422 (chce nazw), run 31439773758
+            //   issues.addLabels({labels}) po NAZWACH dziala na obu
+            // Dlatego create nie dostaje juz etykiet — nadajemy je osobnym addLabels.
+            //
+            // Pulapka Gitei, zmierzona probem 2026-08-11: addLabels z nazwa, ktorej
+            // w repo NIE MA, zwraca 200 i po cichu NIC nie robi — bez bledu i bez
+            // etykiety. Zielony run, zero efektu. Dlatego najpierw upewniamy sie, ze
+            // etykieta w repo istnieje. Etykieta jest dodatkiem, nie trescia zgloszenia:
+            // gdy cokolwiek tu padnie, ostrzegamy i zostawiamy issue bez etykiet,
+            // zamiast wywalic krok i nie zglosic niczego.
+            let _repoLabels = null;
+            const ensureLabels = async (names) => {
+              if (_repoLabels === null) {
+                const { data: existing } = await github.rest.issues.listLabelsForRepo({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  per_page: 100
+                });
+                _repoLabels = new Set(existing.map(l => l.name));
+              }
+              for (const name of names) {
+                if (_repoLabels.has(name)) continue;
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name,
+                  color: "ededed"
+                });
+                _repoLabels.add(name);
+              }
+            };
+            const applyLabels = async (issue_number, names) => {
+              try {
+                await ensureLabels(names);
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  labels: names
+                });
+              } catch (e) {
+                core.warning(`Nie udalo sie nadac etykiet (${names.join(", ")}) na #${issue_number}: ${e.message}. Zgloszenie zostaje bez etykiet.`);
+              }
+            };
+
             const schemaName = process.env.SCHEMA_NAME;
             const sourceUrl = process.env.SOURCE_URL;
             const githubUrl = process.env.GITHUB_SCHEMA_URL;
@@ -177,9 +225,26 @@ jobs:
             ].join("\n");
 
             const searchTitle = `KSeF FA schema changed — ${schemaName}`;
-            const { data: issues } = await github.rest.search.issuesAndPullRequests({
-              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${searchTitle}"`
+            // Gitea NIE implementuje GitHub-owego /search/issues — zwraca `404 page not found`
+            // (zweryfikowane 2026-08-10 na Gitei 1.27). Ten krok padal za kazdym razem, gdy
+            // faktycznie mial co zglosic, wiec repo ma 0 issues mimo dziesiatek wykrytych zmian.
+            // Zamiast szukania listujemy issues repo i filtrujemy po tytule po stronie skryptu.
+            // .includes(), NIE rownosc: oryginalne `in:title "..."` dopasowywalo FRAGMENT, a
+            // searchTitle bywa prefiksem tytulu tworzonego issue (openapi: "... <env>" vs
+            // "... <env> environment") — rownosc nigdy by nie trafila w istniejace zgloszenie.
+            // Sortujemy lokalnie malejaco po numerze: Gitea ignoruje octokitowe sort/direction,
+            // a kod nizej zaklada, ze items[0] to najnowsze issue.
+            const { data: _found } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              per_page: 100
             });
+            const issues = {
+              items: _found
+                .filter(i => !i.pull_request && (i.title || "").includes(searchTitle))
+                .sort((a, b) => b.number - a.number)
+            };
 
             if (issues.items.length > 0) {
               const issue_number = issues.items[0].number;
@@ -190,13 +255,13 @@ jobs:
                 body
               });
             } else {
-              await github.rest.issues.create({
+              const created = await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                body,
-                labels: ["ksef-api"]
+                body
               });
+              await applyLabels(created.data.number, ["ksef-api"]);
             }
 
       - name: Send Pushover notification if changed
@@ -281,6 +346,54 @@ jobs:
           NEW_SCHEMAS: ${{ steps.new_versions.outputs.schemas }}
         with:
           script: |
+            // Etykietowanie musi dzialac na Gitei I na GitHubie — repo jest mirrorowane
+            // i oba uruchamiaja te same workflowy. Kontrakty zmierzone na zywo:
+            //   issues.create({labels})    Gitea: nazwy -> 422 (chce int64 ID)
+            //                              GitHub: ID -> 422 (chce nazw), run 31439773758
+            //   issues.addLabels({labels}) po NAZWACH dziala na obu
+            // Dlatego create nie dostaje juz etykiet — nadajemy je osobnym addLabels.
+            //
+            // Pulapka Gitei, zmierzona probem 2026-08-11: addLabels z nazwa, ktorej
+            // w repo NIE MA, zwraca 200 i po cichu NIC nie robi — bez bledu i bez
+            // etykiety. Zielony run, zero efektu. Dlatego najpierw upewniamy sie, ze
+            // etykieta w repo istnieje. Etykieta jest dodatkiem, nie trescia zgloszenia:
+            // gdy cokolwiek tu padnie, ostrzegamy i zostawiamy issue bez etykiet,
+            // zamiast wywalic krok i nie zglosic niczego.
+            let _repoLabels = null;
+            const ensureLabels = async (names) => {
+              if (_repoLabels === null) {
+                const { data: existing } = await github.rest.issues.listLabelsForRepo({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  per_page: 100
+                });
+                _repoLabels = new Set(existing.map(l => l.name));
+              }
+              for (const name of names) {
+                if (_repoLabels.has(name)) continue;
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name,
+                  color: "ededed"
+                });
+                _repoLabels.add(name);
+              }
+            };
+            const applyLabels = async (issue_number, names) => {
+              try {
+                await ensureLabels(names);
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  labels: names
+                });
+              } catch (e) {
+                core.warning(`Nie udalo sie nadac etykiet (${names.join(", ")}) na #${issue_number}: ${e.message}. Zgloszenie zostaje bez etykiet.`);
+              }
+            };
+
             const newSchemas = process.env.NEW_SCHEMAS.trim();
             const title = "New KSeF FA schema version detected";
 
@@ -297,18 +410,35 @@ jobs:
               "- zaktualizuj workflow `check_ksef_fa_schema.yml` o nową wersję"
             ].join("\n");
 
-            const { data: issues } = await github.rest.search.issuesAndPullRequests({
-              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${title}"`
+            // Gitea NIE implementuje GitHub-owego /search/issues — zwraca `404 page not found`
+            // (zweryfikowane 2026-08-10 na Gitei 1.27). Ten krok padal za kazdym razem, gdy
+            // faktycznie mial co zglosic, wiec repo ma 0 issues mimo dziesiatek wykrytych zmian.
+            // Zamiast szukania listujemy issues repo i filtrujemy po tytule po stronie skryptu.
+            // .includes(), NIE rownosc: oryginalne `in:title "..."` dopasowywalo FRAGMENT, a
+            // searchTitle bywa prefiksem tytulu tworzonego issue (openapi: "... <env>" vs
+            // "... <env> environment") — rownosc nigdy by nie trafila w istniejace zgloszenie.
+            // Sortujemy lokalnie malejaco po numerze: Gitea ignoruje octokitowe sort/direction,
+            // a kod nizej zaklada, ze items[0] to najnowsze issue.
+            const { data: _found } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              per_page: 100
             });
+            const issues = {
+              items: _found
+                .filter(i => !i.pull_request && (i.title || "").includes(title))
+                .sort((a, b) => b.number - a.number)
+            };
 
             if (issues.items.length === 0) {
-              await github.rest.issues.create({
+              const created = await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title,
-                body,
-                labels: ["ksef-api"]
+                body
               });
+              await applyLabels(created.data.number, ["ksef-api"]);
             }
 
       - name: Notify Pushover about new schema version
