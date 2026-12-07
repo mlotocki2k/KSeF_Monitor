@@ -25,7 +25,7 @@ cd tests-e2e
 ```
 
 Co robi:
-1. Tworzy `.venv` (Python 3.10+)
+1. Tworzy `.venv` (Python 3.11+)
 2. Instaluje deps (Playwright, pytest, axe-core)
 3. Pobiera Chromium (~150 MB)
 4. Tworzy `.env` z `.env.example`

@@ -6,6 +6,10 @@ All notable changes to KSeF Monitor are documented here.
 
 ### Changed
 
+- **Python 3.10 dropped (2026-12-07):** `requires-python >=3.11`, GitHub test matrix 3.11/3.12.
+  reportlab 5.1.3 requires pillow>=13 and pillow 13 requires Python 3.11; the last pillow 12.x
+  (12.3.0) has open advisories, so keeping 3.10 would mean shipping a vulnerable pillow. The
+  Docker image already runs 3.11. The test (3.10) job failed on 2026-12-04 after the bump.
 - **Dependencies (2026-12-04):** cryptography 51.0.1, reportlab 5.1.3, prometheus-client 0.26.0,
   pytz 2026.6. `python-dateutil` removed (never imported by the app). `requirements.lock` regenerated;
   reportlab 5.1 requires pillow>=13 (12.3.0 → 13.0.0). Transitive packages with known advisories
