@@ -15,9 +15,12 @@ below plus the changes in this section.
   switches on upgrade; the first cycle may see known invoices again (deduplicated).
 - Deployment from `main` now goes through `.gitea/workflows/ci.yml` (`docker-synology.yml`),
   with the compose file `deploy/synology/compose.yaml` (ports `8888` UI/API and `8999` metrics,
-  `./config.json` read-only and `./data` mounted, capabilities limited to
-  CHOWN/DAC_READ_SEARCH/FOWNER/SETUID/SETGID, `no-new-privileges`). Compare it with the compose
-  running in production before the first deploy.
+  `./config.json` read-only and `./data` mounted, `restart: unless-stopped`, network
+  `10.90.26.0/24`, capabilities limited to CHOWN/DAC_READ_SEARCH/FOWNER/SETUID/SETGID,
+  `no-new-privileges`). The deploy script works on `docker-compose.yml` in the deploy directory
+  and never overwrites an existing one; a directory with only `compose.yaml` must be switched
+  first (Compose v2 prefers `compose.yaml` when both exist). The template now matches the
+  production compose (restart policy and pinned network were missing).
 - Python 3.11+ outside Docker (3.10 dropped); the image is unchanged at 3.11.
 - With token login, generate KSeF tokens with the longest validity (up to 365 days from
   01.01.2027); the monitor warns 14 and 3 days before expiry (see `docs/KSEF_TOKEN.md`).
