@@ -2,6 +2,23 @@
 
 All notable changes to KSeF Monitor are documented here.
 
+## [Unreleased]
+
+### Breaking changes
+
+None — no config change is needed to upgrade.
+
+### Changed
+
+- **Config error alert (#82):** when `config.json` is readable but fails validation, the monitor
+  sends one high-priority "KSeF Monitor failed to start" notification with the error through the
+  configured channels before it exits, instead of restarting silently in a loop. The same error is
+  repeated after 24 hours, a failed delivery is retried after 1 hour (state in
+  `/data/.config_error_alert.json`); config values are masked in the alert text; sent only
+  when the `notifications` section itself is valid. See `docs/NOTIFICATIONS.md` → Troubleshooting.
+- **`monitoring` section optional (#82):** a config without it no longer stops the start; all its
+  keys have defaults (timezone `Europe/Warsaw`). Previously the section had to exist, even empty.
+
 ## [0.6.6] — 2026-12-07
 
 **First release of the 0.6 line on `main`** (production was on 0.5.6): it contains 0.6.0 – 0.6.5

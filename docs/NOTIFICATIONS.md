@@ -880,6 +880,26 @@ curl -X POST "https://discord.com/api/webhooks/..." \
 - Verify `use_tls` setting matches port
 - Check firewall allows outbound SMTP
 
+### Monitor did not start (config error alert)
+
+When `config.json` is valid JSON but fails validation (e.g. a missing required field), the
+monitor exits with code 1 and — with `restart: unless-stopped` — restarts in a loop. Before
+exiting it sends one high-priority notification **"KSeF Monitor failed to start"** with the
+validation error through the channels configured in the same file.
+
+- Sent only when the `notifications` section itself passes validation; a broken
+  `notifications` section, an invalid JSON file or a missing file give no alert (logs only).
+- Values from the config (strings of 6+ characters) and any other quoted value are masked in
+  the alert (`***`); quoted key names such as `'schedule.time'` stay. The container log keeps
+  the full error.
+- The same error is sent again only after 24 hours; a new error is sent at once. The throttle
+  state is `/data/.config_error_alert.json` (hash of the last error, time, delivered flag);
+  delete it to get the alert again on the next start. If `/data` is not writable, no alert is sent.
+- If no channel delivers the alert, the next attempt is made on a restart after 1 hour, not on
+  every restart.
+- iOS push is skipped: its instance credentials are loaded from the database later in the
+  start-up, after the configuration.
+
 ---
 
 ## Migration from v0.1 (Pushover-only)

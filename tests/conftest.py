@@ -8,6 +8,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def _no_real_config_error_alert():
+    """A failed config load must not send a real notification from a test."""
+    with patch("app.config_manager.send_config_error_alert") as alert:
+        yield alert
+
+
 @pytest.fixture
 def minimal_config():
     """Minimal valid configuration dictionary."""

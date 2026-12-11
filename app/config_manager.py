@@ -15,8 +15,10 @@ from typing import Dict, Any, Optional
 # Handle imports for both package and direct execution
 try:
     from .secrets_manager import SecretsManager
+    from .startup_alert import send_config_error_alert
 except ImportError:
     from app.secrets_manager import SecretsManager
+    from app.startup_alert import send_config_error_alert
 
 # Optional timezone support
 try:
@@ -31,14 +33,16 @@ logger = logging.getLogger(__name__)
 class ConfigManager:
     """Manages application configuration from JSON file with secrets support"""
     
-    def __init__(self, config_path: str = "/data/config.json"):
+    def __init__(self, config_path: str = "/data/config.json", alert_state_dir: str = "/data"):
         """
         Initialize configuration manager
-        
+
         Args:
             config_path: Path to configuration JSON file
+            alert_state_dir: Directory for the config error alert throttle state
         """
         self.config_path = Path(config_path)
+        self.alert_state_dir = alert_state_dir
         self.secrets_manager = SecretsManager(config_path)
         self.config = self.load_config()
     
@@ -60,7 +64,14 @@ class ConfigManager:
         try:
             # Load config with secrets injected from environment/Docker secrets
             config = self.secrets_manager.load_config_with_secrets()
+        except json.JSONDecodeError as e:
+            logger.error(f"Invalid JSON in config file: {e}")
+            sys.exit(1)
+        except Exception as e:
+            logger.error(f"Failed to load config: {e}")
+            sys.exit(1)
 
+        try:
             # Migrate legacy config format if needed
             config = self._migrate_legacy_config(config)
 
@@ -69,13 +80,30 @@ class ConfigManager:
 
             logger.info("Configuration loaded successfully")
             return config
-            
-        except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON in config file: {e}")
-            sys.exit(1)
+
         except Exception as e:
             logger.error(f"Failed to load config: {e}")
+            self._alert_config_error(config, str(e))
             sys.exit(1)
+
+    def _alert_config_error(self, config: Any, error: str):
+        """Best-effort alert through the configured channels before exiting.
+
+        Only when the notifications section itself passes validation (e.g. no
+        plain-http ios_push worker URL); never raises.
+        """
+        try:
+            notifications = config.get("notifications") if isinstance(config, dict) else None
+            if not isinstance(notifications, dict):
+                return
+            self._validate_notifications(notifications)
+        except Exception as e:
+            logger.warning(f"Config error alert skipped — notifications config invalid: {e}")
+            return
+        try:
+            send_config_error_alert(config, error, self.alert_state_dir)
+        except Exception as e:
+            logger.error(f"Config error alert failed: {e}")
 
     def _migrate_legacy_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -123,8 +151,9 @@ class ConfigManager:
         """
         required_fields = {
             "ksef": ["environment", "nip"],
-            "monitoring": []  # check_interval is deprecated, schedule section is now used
         }
+        # Optional — every key in it has a default (issue #82)
+        config.setdefault("monitoring", {})
 
         for section, fields in required_fields.items():
             if section not in config:
