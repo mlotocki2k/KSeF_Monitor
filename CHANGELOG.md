@@ -19,6 +19,14 @@ None — no config change is needed to upgrade.
 - **`monitoring` section optional (#82):** a config without it no longer stops the start; all its
   keys have defaults (timezone `Europe/Warsaw`). Previously the section had to exist, even empty.
 
+### Maintenance
+
+- OpenAPI baselines for PROD, DEMO and TEST refreshed to KSeF API 2.11.0 (PROD/DEMO build
+  `2.11.0-*-20261210.1`, TEST `2.11.0-te-20261209.1`). No code changes: 2.11.0 adds
+  `GET /tokens/limits` and `/internal-ids` operations and a `pattern` for `token` in the
+  `POST /tokens/rev2` response — none used by the monitor; in the endpoints the monitor calls only
+  examples changed.
+
 ## [0.6.6] — 2026-12-07
 
 **First release of the 0.6 line on `main`** (production was on 0.5.6): it contains 0.6.0 – 0.6.5
