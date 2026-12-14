@@ -1,7 +1,18 @@
 # TODO — KSeF Monitor (Docker)
 
-Stan na: 2026-12-07 — `main` = 0.5.6 (PROD), `test` = 0.6.5 + zmiany grudniowe (wdrożone na TEST), `release/0.6.6` = `test` + merge `main`, wersja 0.6.6 (gotowa do merge na `main`).
+Stan na: 2026-12-14 — `main` = 0.6.6 (PROD), `test` = 0.6.6 + #82 + baseline'y 2.11.0, `release/0.6.7` = wersja 0.6.7 (przygotowana, przed push na `test`).
 Sekcje 0.5.x poniżej zostają jako historia; scenariusze user-testu nadal obowiązują dla merge `test` → `main`.
+
+### Release 0.6.7 → `test` (gałąź `release/0.6.7`, 2026-12-14)
+
+`main` (0.6.6, `737ee7f`) nie ma commitów spoza `test` — wydanie na `main` = fast-forward do `test`, bez konfliktów.
+Zakres: alert o błędzie konfiguracji + opcjonalna sekcja `monitoring` (#82), baseline'y OpenAPI 2.11.0 (PROD/DEMO/TEST).
+Bez zmian w configu, compose i zależnościach. Notatki do wydania: `docs/releases/v0.6.7.md`.
+
+- [x] Wersja 0.6.7 (`app/__init__.py`, `pyproject.toml`, README), CHANGELOG `[0.6.7] — 2026-12-14`, notatki do wydania
+- [ ] Push `test` → Gitea CI (deploy TEST), health `"version":"0.6.7"`
+- [ ] (opcjonalnie, user) sprawdzenie alertu #82 na TEST: zepsuty `config.json` → jedno powiadomienie „KSeF Monitor failed to start”, potem przywrócić config
+- [ ] Wydanie na `main` (PROD) — osobna zgoda: fast-forward `main` → `test`, push, health PROD `"version":"0.6.7"`, tag `v0.6.7` + sync mirrora, GitHub release z `docs/releases/v0.6.7.md`
 
 ### Release 0.6.6 → `main` (gałąź `release/0.6.6`) — zastępuje `release/0.6.5`
 
