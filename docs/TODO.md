@@ -20,7 +20,7 @@ Gałąź = `origin/test` + merge `origin/main` (konflikty jak w 0.6.5: wersje, r
 CHANGELOG z wpisami 0.5.5/0.5.6 z `main`; `.github/workflows` scalone — Gitea-kompatybilne listowanie issue z `main` +
 deduplikacja komentarzy i matrix 3.11/3.12 z `test`). Suite: 1213 passed. Notatki do wydania: `docs/releases/v0.6.6.md`.
 
-**Merge na `main` = automatyczny deploy PROD** (`.gitea/workflows/ci.yml` → `docker-synology.yml@v0.24.0`, obraz `:latest`,
+**Merge na `main` = automatyczny deploy PROD** (`.gitea/workflows/ci.yml` → `docker-synology.yml@v0.26.0`, obraz `:latest`,
 `docker.krzewiny.net`, compose z `deploy/synology/compose.yaml`) — pierwszy prodowy deploy tą ścieżką; od tej chwili Gitea
 nie odpala `.github/workflows` na `main` (boty spec/deps tylko na GitHubie).
 
