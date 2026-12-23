@@ -2,6 +2,24 @@
 
 All notable changes to KSeF Monitor are documented here.
 
+## [Unreleased]
+
+### Breaking changes
+
+None — no config change is needed to upgrade.
+
+### Maintenance
+
+- OpenAPI baselines for PROD, DEMO and TEST refreshed to KSeF API 2.11.1 (build
+  `2.11.1-*-20261222.1`). No code changes: only the token validity wording ("until the end of the
+  Nth day"; the monitor reads `validTo` from the API) and the example token (`internalid-`)
+  changed. The MF changelog for 2.11.1 also fixes `POST /invoices/exports`: from 17 December 2026
+  until the fix on 22 December, `issueDate` in `_metadata.json` was taken from the `dateType` date
+  instead of the invoice issue date (`P_1`). The monitor uses exports only in the manual initial
+  load: invoices loaded that way in this period with a date type other than `Issue` (the default is
+  `Invoicing`) have a wrong `issue_date`, and loading again does not correct them (existing KSeF
+  numbers are skipped).
+
 ## [0.6.7] — 2026-12-14
 
 ### Breaking changes

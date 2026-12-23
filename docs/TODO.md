@@ -1,18 +1,21 @@
 # TODO — KSeF Monitor (Docker)
 
-Stan na: 2026-12-14 — `main` = 0.6.6 (PROD), `test` = 0.6.6 + #82 + baseline'y 2.11.0, `release/0.6.7` = wersja 0.6.7 (przygotowana, przed push na `test`).
+Stan na: 2026-12-23 — `main` = 0.6.7 (`80916c7`, PROD); `test` = 0.6.7 + ci-templates v0.26.0 (`3c3da03`) + baseline'y OpenAPI 2.11.1.
+
+- [ ] (user, NAS) KSeF 2.11.1 poprawił `POST /invoices/exports`: od 17.12 do wdrożenia poprawki 22.12 `issueDate` w `_metadata.json` szedł z daty `dateType` zamiast `P_1`. Sprawdzić na PROD i TEST, czy pierwsze ładowanie (jedyne użycie eksportu) szło w tym okresie: `docker exec ksef-monitor python3 -c "import json,sqlite3; p=json.load(open('/data/config.json')).get('database',{}).get('path','/data/invoices.db'); c=sqlite3.connect(p); print(c.execute(\"select date_type, count(*), min(created_at), max(created_at) from initial_load_jobs where created_at >= '2026-12-17' group by date_type\").fetchall()); print(c.execute(\"select count(*) from invoices where source='initial_load' and created_at >= '2026-12-17'\").fetchone())"` (zapytania sprawdzone na schemacie aplikacji) — `[]` i `(0,)` = brak wpływu; zadania z `date_type` `Issue` też bez wpływu. Inaczej (domyślny `Invoicing` i pozostałe) faktury z tego ładowania mają zły `issue_date` w kolumnie i w `raw_metadata` (filtry, sortowanie, statystyki po dacie wystawienia), a ponowne ładowanie ich nie poprawi, bo import pomija istniejące `ksef_number` — poprawka danych do ustalenia po wyniku
 Sekcje 0.5.x poniżej zostają jako historia; scenariusze user-testu nadal obowiązują dla merge `test` → `main`.
 
-### Release 0.6.7 → `test` (gałąź `release/0.6.7`, 2026-12-14)
+### Release 0.6.7 → `test` + `main` (gałąź `release/0.6.7`, 2026-12-14)
 
 `main` (0.6.6, `737ee7f`) nie ma commitów spoza `test` — wydanie na `main` = fast-forward do `test`, bez konfliktów.
 Zakres: alert o błędzie konfiguracji + opcjonalna sekcja `monitoring` (#82), baseline'y OpenAPI 2.11.0 (PROD/DEMO/TEST).
 Bez zmian w configu, compose i zależnościach. Notatki do wydania: `docs/releases/v0.6.7.md`.
 
 - [x] Wersja 0.6.7 (`app/__init__.py`, `pyproject.toml`, README), CHANGELOG `[0.6.7] — 2026-12-14`, notatki do wydania
-- [ ] Push `test` → Gitea CI (deploy TEST), health `"version":"0.6.7"`
+- [x] (2026-12-14) Push `test` (`80916c7`) → Gitea CI run 2625 success, health TEST `{"status":"ok","version":"0.6.7","db_connected":true}`; gałąź `release/0.6.7` usunięta (tylko lokalna)
 - [ ] (opcjonalnie, user) sprawdzenie alertu #82 na TEST: zepsuty `config.json` → jedno powiadomienie „KSeF Monitor failed to start”, potem przywrócić config
-- [ ] Wydanie na `main` (PROD) — osobna zgoda: fast-forward `main` → `test`, push, health PROD `"version":"0.6.7"`, tag `v0.6.7` + sync mirrora, GitHub release z `docs/releases/v0.6.7.md`
+- [x] (2026-12-14, zgoda usera) Wydanie na `main`: fast-forward `737ee7f..80916c7`, push → Gitea run 2626 success, health PROD `{"status":"ok","version":"0.6.7","db_connected":true}`, `ksef_monitor_up 1`, pierwszy cykl zaraz po starcie. Bez kroków na NAS (compose/CI/zależności bez zmian). Wycofanie: obraz 0.6.6 = revert na `main` (kolejny push = deploy), tylko za zgodą
+- [x] (2026-12-14) Tag `v0.6.7` (annotated, `80916c7`) na Gitei; mirror GitHub ma tag (`POST push_mirrors-sync` dał 422, ale tag i `main` już były zsynchronizowane); release https://github.com/mlotocki2k/KSeF_Monitor/releases/tag/v0.6.7 („Latest”), treść z `docs/releases/v0.6.7.md` (link do CHANGELOG absolutny). GitHub `main`: Unit Tests, CodeQL, docker-publish `main` i `v0.6.7` success
 
 ### Release 0.6.6 → `main` (gałąź `release/0.6.6`) — zastępuje `release/0.6.5`
 
